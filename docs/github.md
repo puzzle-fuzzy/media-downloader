@@ -1,12 +1,12 @@
 # 仓库与 Actions
 
-遵循上级 `PROJECT_CONVENTIONS.md`。目标为 `yxswy57/media-downloader`，与本地项目同名；新仓库尚未另定可见性，使用私有。保留本地全部中文提交历史，不创建重复仓库、不强制覆盖远程分支。
+遵循上级 `PROJECT_CONVENTIONS.md`。独立仓库为 [`yxswy57/media-downloader`](https://github.com/yxswy57/media-downloader)，与本地项目同名，使用私有可见性。保留本地全部中文提交历史，不创建重复仓库、不强制覆盖远程分支。
 
 ## 当前核对
 
-2026-12-14：本地 `main` 工作正常，无 `.github/workflows/*.yml` 或 `*.yaml`，没有旧工作流需要迁移。GitHub CLI 目前仅登录 `puzzle-fuzzy`，连接器账号为 `yxswya`，未取得 `yxswy57` 的可用凭据；目标仓库对现有凭据返回不存在或不可访问，因此不能记录为已创建或已推送。
+2026-12-14：已通过 GitHub API 确认 CLI 账号为 `yxswy57`，新建上述私有仓库，当前账号具有管理与推送权限，默认分支为 `main`。本地 `main` 无 `.github/workflows/*.yml` 或 `*.yaml`，全部既有历史也没有工作流，因此无旧工作流需要迁移。
 
-已准备的代码通过本地检查，公网预览发布与 GitHub 推送是不同交付项。补齐账号登录后先重查目标仓库和权限：若已有仓库，读取远端历史再正常接入；若确实没有，创建私有独立仓库，然后正常推送 `main` 并核对远端提交。
+代码已通过本地检查，首次推送前核实远端为空并完成全历史秘密/运行产物检查。使用普通 `git push -u origin main` 保留本地历史，再核对远端提交与本地 HEAD 一致。公网预览发布与 GitHub 推送分别验收，推送不触发本站额外部署。
 
 ## 分支边界
 
