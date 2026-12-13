@@ -4,9 +4,11 @@
 
 首批已实现 MP4 直链与有限点播 M3U8 的解析、下载、独立音轨合并、校验与保存，以及任务取消、历史和崩溃后的中断恢复。无需账户，不依赖 Assemble。
 
+产品入口：[media.yxswy.com](https://media.yxswy.com)。当前公开方向为 macOS Apple 芯片预览版，尚未完成 Apple Developer ID 签名和公证，系统可能阻止打开；Windows 与 Intel Mac 尚未验收。预览包随附独立 FFmpeg/ffprobe、许可及完整对应源码。
+
 ## 本地运行
 
-需要 Rust 1.100.0、Bun 和可用的 FFmpeg/ffprobe。Rust 工具链由仓库配置选择；当前应用包不内置媒体工具，查找与发行边界见[媒体工具说明](docs/media-tools.md)。
+开发运行需要 Rust 1.100.0、Bun 和可用的 FFmpeg/ffprobe。Rust 工具链由仓库配置选择；公开预览包已内置媒体工具，普通 debug 开发包不自动复制工具，详见[媒体工具说明](docs/media-tools.md)。
 
 ```sh
 bun install --frozen-lockfile
@@ -34,9 +36,16 @@ bun run build:desktop --debug --bundles app
 
 ## 域名与更新发布
 
-已登记 `https://media.yxswy.com`，用于产品入口、安装包分发和更新。本地下载仍无需登录，当前没有配置 DNS、证书或生产更新服务。
+`https://media.yxswy.com` 用于产品入口、安装包分发和更新，DNS 与 HTTPS 已配置。本地下载仍无需登录。实际发布版本和公网升级结果见[部署记录](docs/deployment.md)。
 
 正式构建固定读取 `release/updater.pubkey`，缺少有效公钥时拒绝发行构建；私钥通过安全环境注入，不写入仓库。发布工具会验签、核对签名版本并生成不可变产物与更新清单。命令、平台产物和未完成条件见[更新发布说明](docs/releases.md)及[部署边界](docs/deployment.md)。
+
+本机已建立专用加密私钥和 Keychain 凭据；不要再次执行初始化来轮换密钥。重建独立工具与预览包：
+
+```sh
+bun run release:media-tools
+bun run release:build --version 0.1.2 --bundles app
+```
 
 ## 验证
 

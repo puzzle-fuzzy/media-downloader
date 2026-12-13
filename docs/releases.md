@@ -4,7 +4,7 @@
 
 项目最终域名为 `https://media.yxswy.com`，唯一分配表为上级目录的 `PROJECT_CONVENTIONS.md`。这个域名可承载产品介绍、安装包和更新，不改变本地下载、免账户的产品范围。
 
-当前只完成本机更新与发布工具的建设。没有修改 DNS、证书或生产服务器；生产签名公钥、受保护私钥与线上更新源尚未交付。源码和本地验收不能被称为生产一键升级已完成。
+2026-12-14 已配置本站 DNS、HTTPS 与独立分发入口，建立项目专用更新签名密钥。当前以用户明确认可的未公证预览版交付；公网发布版本与升级证据见 [部署记录](deployment.md)。更新数字签名不等于 Apple Developer ID 签名、公证或 Windows 真机验收。
 
 桌面统一使用 Tauri 2。更新包由专用签名密钥签名，客户端使用已内置的公钥验证，并要求签名绑定版本。应用平台代码签名、公证和更新签名是不同层次，均须按最终发行方式准备。
 
@@ -21,15 +21,17 @@
 
 由发布者在受保护环境中生成本项目自己的密钥，妥善保存私钥与恢复材料，再将生成的 `.pub` 公钥放入 `release/updater.pubkey`。不要复用 Assemble 的私钥，不把私钥、密码或私有凭据提交仓库。
 
-Tauri 官方密钥生成命令如下；这里只给操作方式，没有执行生产密钥生成：
+本机已经执行一次安全初始化：
 
 ```sh
-bunx tauri signer generate -w /受保护的发布目录/media-updater.key
+bun run release:init-key
 ```
 
-通过发布终端或密钥管理器提供 `TAURI_SIGNING_PRIVATE_KEY`，其值可以是受保护密钥文件路径；有密码时另提供 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。不要把密码粘贴到聊天、命令行参数或文档。Tauri 构建不从 `.env` 自动读取这些签名变量。
+该入口拒绝覆盖已有公钥、私钥或 Keychain 项。加密私钥保存在 `~/.config/media-downloader/release/updater.key`（目录 0700、文件 0600），强密码位于登录 Keychain 的服务 `com.yxswy.media-downloader.updater`、账户 `release-key`；只有公钥提交仓库。密码不进入命令行参数或日志。本机 `release:build` 会读取安全凭据并核对固定公钥，不需要手工打印密码。
 
-使用 `bun run release:build --version 0.1.1` 这样的生产预检入口，配置 `bundle.createUpdaterArtifacts: true`，按正式版本与目标平台构建；缺少固定生产公钥时先失败。首次公开交付必须包含已配置更新公钥和入口的旧版本，以便之后验证原位升级；历史上不带更新器的构建需要先安装这个基线版本。
+独立发布环境仍可通过密钥管理器提供 `TAURI_SIGNING_PRIVATE_KEY` 及 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；前者可为受保护密钥路径。不要把密码粘贴到聊天、命令行参数或文档。Tauri 构建不从 `.env` 自动读取这些变量。私钥与 Keychain 恢复材料须一起备份，当前尚未完成异机恢复演练。
+
+先 `bun run release:media-tools` 重建固定工具，再使用 `bun run release:build --version 0.1.2 --bundles app`。入口核对实际工具摘要、许可与对应源码，配置 `bundle.createUpdaterArtifacts: true`，将两个工具打到可执行文件旁，将完整许可/源码打入 Resources。当前只支持已验收的 macOS Apple 芯片，默认 ad-hoc 签名不能称为正式开发者签名。首次基线必须包含更新公钥和入口；历史上不带更新器的构建需要先安装基线。
 
 Tauri 2 产物为：
 
@@ -91,6 +93,14 @@ CLI 固定读取仓库的 `release/updater.pubkey`，不接受发布说明里的
 
 发布工具只生成本机目录，不负责上传、DNS、证书或远程命令，也不声称已部署成功。
 
+生成预览站点目录：
+
+```sh
+bun run build:distribution --output /新的本机分发目录 --release /本机发布目录 --media-tools included
+```
+
+它再次核对产物真实大小与内容地址，只公开选定静态页面、清单引用的对象和 FFmpeg 对应源码白名单；不复制私钥或隐藏 staging。当前明确输出 `preview` / `unsigned`，没有实际包时不生成下载按钮。服务端按 [部署记录](deployment.md) 将完整新目录核验后原子切换，保留旧目录。
+
 ## 真包升级验收
 
 每个平台分别使用同一专用签名密钥构建实际旧版和新版，在独立测试安装位置完成：
@@ -108,9 +118,9 @@ macOS 可运行 `bun run acceptance:update:mac`，自动准备临时密钥、独
 
 ## 当前未完成项
 
-- 本项目专用生产签名公钥及私钥的保管、备份与发布权限。
-- `media.yxswy.com` 的 DNS、证书、更新清单与安装包实际部署及公网核对。
-- 使用最终签名和真实安装位置的旧版升新版验收，Windows/macOS 分别记录。
-- FFmpeg/ffprobe 分发构建及许可材料；应用签名、公证与干净系统安装。
+- 私钥与 Keychain 恢复材料的备份及异机恢复演练。
+- Apple Developer ID 与公证凭据尚未具备，用户已认可暂以明确标注的预览版交付。
+- Windows、Intel Mac 的独立媒体工具、安装、更新与真机验收。
+- 下载后受 Gatekeeper 约束的干净 macOS 首次安装；本机打包启动不能替代这项。
 
 参考：[Tauri 2 Updater 官方文档](https://v2.tauri.app/plugin/updater/)。

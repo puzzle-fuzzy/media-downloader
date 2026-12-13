@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="媒体下载：在自己的电脑上解析、下载、合并与保存 MP4 和点播 M3U8。无需账户。" />
+    <meta name="color-scheme" content="light" />
+    <title>媒体下载 — 下载与使用说明</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/download.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#download">跳到下载</a>
+    <header class="page-header shell">
+      <a class="brand" href="/" aria-label="媒体下载首页">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg>
+        <span>媒体下载</span>
+      </a>
+      <nav aria-label="页面导航">
+        <a href="#download">下载</a>
+        <a href="#support">支持范围</a>
+        <a href="#usage">使用说明</a>
+      </nav>
+    </header>
+
+    <main class="shell">
+      <section class="intro" aria-labelledby="page-title">
+        <p class="eyebrow">本地桌面应用</p>
+        <h1 id="page-title">媒体下载</h1>
+        <p class="intro-description">解析媒体链接，下载、合并并保存到自己的电脑。</p>
+        <p class="intro-detail">无需账户。任务与历史保存在本机。</p>
+      </section>
+
+      <section id="download" class="download-section" aria-labelledby="download-title">
+        <div class="section-heading">
+          <h2 id="download-title">下载安装包</h2>
+          <span id="release-channel" class="release-channel" hidden></span>
+        </div>
+        <div id="release-status" class="release-status" role="status" aria-live="polite">正在读取发布信息…</div>
+        <button id="retry-release" class="retry-button" type="button" hidden>重新读取</button>
+        <div id="release-content" hidden>
+          <div class="download-layout">
+            <div class="download-main">
+              <p class="version-line"><span id="release-version"></span><span id="release-date" class="secondary"></span></p>
+              <label id="platform-label" class="platform-label" for="platform">选择系统</label>
+              <select id="platform" name="platform"></select>
+              <p id="package-description" class="package-description"></p>
+              <a id="download-link" class="download-button"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 2v11m-4-4 4 4 4-4M3 14v3h14v-3" /></svg><span id="download-label"></span></a>
+              <p id="download-size" class="download-size secondary"></p>
+            </div>
+            <div class="install-details">
+              <h3>安装前请确认</h3>
+              <p id="release-warning" class="install-warning"></p>
+              <dl class="requirements">
+                <div><dt>系统要求</dt><dd id="minimum-system"></dd></div>
+                <div><dt>开发者签名</dt><dd id="code-signing"></dd></div>
+                <div id="notarization-row"><dt>Apple 公证</dt><dd id="notarization"></dd></div>
+                <div><dt>媒体工具</dt><dd id="media-tools"></dd></div>
+              </dl>
+            </div>
+          </div>
+          <details class="release-details">
+            <summary>版本说明与文件校验</summary>
+            <div class="release-details-content">
+              <h3>版本说明</h3>
+              <p id="release-notes"></p>
+              <h3>SHA-256</h3>
+              <p class="checksum-caption">核对下载文件是否完整，不能代替系统的开发者签名验证。</p>
+              <code id="checksum"></code>
+              <p id="package-filename" class="secondary filename"></p>
+            </div>
+          </details>
+        </div>
+        <noscript><p class="noscript">请启用 JavaScript 读取当前安装包信息。本站不会自动下载文件。</p></noscript>
+      </section>
+
+      <section id="support" class="support-section" aria-labelledby="support-title">
+        <h2 id="support-title">当前支持</h2>
+        <dl class="support-list">
+          <div><dt>MP4 直链</dt><dd>公开 HTTP / HTTPS 地址，先解析后下载。</dd></div>
+          <div><dt>点播 M3U8</dt><dd>支持范围内的有限 HLS 清单，可合并独立音轨。</dd></div>
+          <div><dt>本机任务</dt><dd>队列、取消、历史、打开文件与定位目录。同名文件不覆盖。</dd></div>
+        </dl>
+        <p class="scope-note">尚不支持 B 站、抖音等平台链接、磁力、直播、浏览器登录态或断点续传。这里只提供应用分发，不提供网页代下载。</p>
+      </section>
+
+      <section id="usage" class="usage-section" aria-labelledby="usage-title">
+        <h2 id="usage-title">开始使用</h2>
+        <ol class="usage-list">
+          <li><span class="step-number" aria-hidden="true">1</span><div><h3>粘贴链接并解析</h3><p>在桌面应用中输入 MP4 或点播 M3U8 链接。</p></div></li>
+          <li><span class="step-number" aria-hidden="true">2</span><div><h3>核对版本与保存位置</h3><p>确认解析结果，选择需要的版本后开始下载。</p></div></li>
+          <li><span class="step-number" aria-hidden="true">3</span><div><h3>等待合并与检查完成</h3><p>校验并保存后进入历史，再打开或定位实际文件。</p></div></li>
+        </ol>
+      </section>
+    </main>
+
+    <footer class="page-footer shell">
+      <span>媒体下载</span>
+      <p>仅下载你有权获取和保存的内容。<a href="/third-party/ffmpeg-9.1/">FFmpeg 许可与对应源码</a></p>
+      <a href="#page-title">返回顶部<span aria-hidden="true"> ↑</span></a>
+    </footer>
+  </body>
+</html>

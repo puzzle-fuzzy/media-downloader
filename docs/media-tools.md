@@ -42,6 +42,8 @@ bun scripts/media-tools/build-macos.ts
 
 公开目录包含未修改的完整官方源码压缩包及 PGP 签名、公钥、`COPYING.LGPLv2.1`、上游 `LICENSE.md`、归属 `NOTICE.txt`、构建和替换说明、构建脚本、实际 `config.h/config.mak`、版本与二进制摘要。源码没有修改，`changes.diff` 为空。构建配置不启用 GPL 或 nonfree，不等于已对所有发行法律问题作出保证。
 
+工具 manifest 的二进制摘要对应原始编译输出。Tauri 打包时会对 sidecar 作 ad-hoc 签名，签名改变文件字节；最终应用以完整更新包的数字签名和 SHA-256 核对。
+
 分发地址固定为 `https://media.yxswy.com/third-party/ffmpeg-9.1/`；本机准备材料与真正公网部署分别记录。应用包应包含这些材料，分发页面也应提供 FFmpeg 归属与对应源码下载入口。
 
 参考：[FFmpeg 官方源码与发行签名](https://ffmpeg.org/download.html)、[官方许可说明](https://ffmpeg.org/legal.html)。
