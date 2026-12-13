@@ -1,0 +1,34 @@
+[package]
+name = "media-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+test-fixtures = []
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+fs4 = "1.1.0"
+futures-util = "0.3"
+getrandom = "0.4"
+m3u8-rs = "6.0.1"
+percent-encoding = "2.3.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "stream"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[[example]]
+name = "acceptance_server"
+required-features = ["test-fixtures"]
+
+[lints]
+workspace = true

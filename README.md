@@ -2,8 +2,63 @@
 
 本地媒体下载工具，以 Rust 为核心，桌面界面使用 Tauri 和 React。
 
-当前正在实现 MP4 与点播 M3U8 的独立下载、合并、校验与保存流程。可运行命令及真实验证结果在实现完成后更新。
+首批已实现 MP4 直链与有限点播 M3U8 的解析、下载、独立音轨合并、校验与保存，以及任务取消、历史和崩溃后的中断恢复。无需账户，不依赖 Assemble。
+
+## 本地运行
+
+需要 Rust 1.100.0、Bun 和可用的 FFmpeg/ffprobe。Rust 工具链由仓库配置选择；当前应用包不内置媒体工具，查找与发行边界见[媒体工具说明](docs/media-tools.md)。
+
+```sh
+bun install --frozen-lockfile
+bun run dev
+```
+
+桌面应用自动启动本机网页开发服务。`bun run dev:web` 只启动界面开发页面，不提供独立的公网下载服务；正常产品运行由 Tauri 具名命令连接 Rust。
+
+构建 macOS 开发候选应用：
+
+```sh
+bun run build:desktop --debug --bundles app
+```
+
+产物位于 `target/debug/bundle/macos/Media Downloader.app`。这不是经过公开发行签名或公证的正式安装包。Windows 桌面方向已保留，尚未编译或真机验收。
+
+## 使用
+
+1. 粘贴 MP4 或点播 M3U8 链接，点击“解析链接”。
+2. 核对实际解析结果，有多个版本时选择后开始下载。
+3. 下载、合并和检查分别显示状态；文件校验并保存后进入历史。
+4. 历史提供打开与定位，失败可重新解析下载。同名成品自动编号。
+5. 通过系统选择器更改保存目录，只影响之后开始的任务。退出应用会取消并等待活动任务结束。
+
+## 验证
+
+```sh
+bun run verify
+bun run test:media
+```
+
+`verify` 包含网页类型检查、交互测试与生产构建、Rust 格式与严格 Clippy、全部单元和真实媒体集成测试，需要 FFmpeg/ffprobe。真实样本在临时目录生成，不下载公网视频、不操作用户媒体。
+
+如需隔离浏览器验收：
+
+```sh
+bunx vite build --config web/vite.config.ts --mode acceptance --outDir acceptance-dist
+cargo run -p media-core --features test-fixtures --example acceptance_server
+```
+
+打开服务打印的回环地址，用它打印的合成 MP4/HLS 来源走真实下载流程。Ctrl+C 退出后清理临时数据。该入口与回环来源例外仅存在于显式验收构建，生产前端没有 HTTP 回退。
+
+## 当前边界
+
+- 来源仅限标准 HTTP/HTTPS 公网地址，逐跳核验重定向；不读取浏览器 Cookie 或账号。
+- 两任务执行槽、二十个活动任务、二百条历史；媒体内容有 100 GiB 资源边界，另有磁盘余量检查。
+- 普通视频没有断点续传。退出取消，异常终止后未完成记录标记为中断；重新下载需重新解析。
+- 保存卷必须支持同卷硬链接；不支持时如实返回保存失败，不退回可能覆盖文件的写法。
+- 尚未包含 B 站、抖音、磁力、直播、浏览器扩展或云端处理。
+- macOS 已通过本机打包、启动和相关界面操作；Windows、干净系统安装、外置盘和公开来源兼容性尚待针对性验证。
 
 - [产品范围](PRODUCT.md)
 - [实施计划](docs/roadmap.md)
 - [开发约定](AGENTS.md)
+- [实际验证记录](docs/validation.md)

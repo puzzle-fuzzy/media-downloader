@@ -1,0 +1,19 @@
+[package]
+name = "media-downloader-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = [] }
+
+[dependencies]
+media-core = { path = "../../../crates/media-core" }
+tauri = { version = "=2.12.7", features = [] }
+tauri-plugin-dialog = "=2.8.4"
+tauri-plugin-opener = "=2.7.3"
+dirs = "6"
+
+[lints]
+workspace = true
