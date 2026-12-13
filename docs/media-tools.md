@@ -11,13 +11,40 @@
 
 完整的媒体保存流程需要两项工具。界面反映实际发现状态；开发机已经安装工具不等于应用包已经包含工具。
 
-## 安装包
+## macOS Apple 芯片候选的独立工具
 
-当前首批开发候选不复制或再分发开发机上的 FFmpeg 二进制。构建桌面应用后仍需可用的媒体工具，正式发行前需固定构建来源、架构、校验、许可证与对应材料，并验证干净系统上的首次运行。
+2026-12-14 已从 FFmpeg 官方 `9.1` 原始源码构建本项目专用 `ffmpeg`、`ffprobe`，不复制开发机上的 pkgx 包装脚本或 GPL 工具。两个程序通过子进程调用，应用本身不链接 `libav*` 库；指定环境变量仍允许替换为其他可执行程序。
 
-FFmpeg 的许可依赖构建选项。开发机现有工具含 GPL 配置，不能简单把它复制进应用包并按其他许可声明。具体发布方案以实际选用的构建和许可审阅为准。
+本次真实构建为 Mach-O arm64，最低 macOS 13.0；FFmpeg 库静态链接进独立工具，动态依赖仅包含系统 `libSystem`、CoreFoundation、CoreVideo 和 CoreMedia。没有 Homebrew/pkgx 路径或其他非系统动态库。关闭网络、自动探测外部库、GPL、nonfree 和 version3 组件；配置实际报告 `LGPL version 2.1 or later`。保留原生 `lavfi` 测试输入，其余设备输入关闭，以便验收工具自行生成合成样本。
 
-参考：[FFmpeg 官方许可说明](https://ffmpeg.org/legal.html)。
+此范围仅覆盖已实际构建的 `darwin-aarch64`，不代表 Windows 或 Intel macOS 已构建、打包或真机验证。包内媒体程序及许可是否完整、干净系统首次运行等结果由最终应用验收记录说明。
+
+## 重建与材料
+
+构建需要本机 Apple 芯片 macOS、Xcode 命令行工具、Bun、make、curl、xz，以及 GnuPG；没有 `gpg` 时脚本可使用已安装的 `pkgx +gnupg.org gpg` 验证官方发行签名。
+
+```sh
+bun scripts/media-tools/build-macos.ts
+```
+
+脚本固定源码版本、SHA-256 和上游签名指纹，验证成功才构建；不会读取项目生产签名密钥。
+
+| 项目 | 固定值 |
+| --- | --- |
+| 来源 | `https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz` |
+| 源码 SHA-256 | `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433` |
+| 官方 PGP 签名指纹 | `FCF986EA15E6E293A5644F10B4322F04D67658D8` |
+| 二进制与实际构建 manifest | `.artifacts/media-tools/darwin-aarch64/` |
+| 供 Tauri `externalBin` 打包 | `ffmpeg-aarch64-apple-darwin`、`ffprobe-aarch64-apple-darwin` |
+| 供真实媒体测试使用 | `.artifacts/media-tools/darwin-aarch64/bin/ffmpeg`、`bin/ffprobe` |
+| 随应用分发的许可与完整对应材料 | `.artifacts/media-tools/darwin-aarch64/licenses/` |
+| 同站公开材料 | `.artifacts/media-tools/public/third-party/ffmpeg-9.1/` |
+
+公开目录包含未修改的完整官方源码压缩包及 PGP 签名、公钥、`COPYING.LGPLv2.1`、上游 `LICENSE.md`、归属 `NOTICE.txt`、构建和替换说明、构建脚本、实际 `config.h/config.mak`、版本与二进制摘要。源码没有修改，`changes.diff` 为空。构建配置不启用 GPL 或 nonfree，不等于已对所有发行法律问题作出保证。
+
+分发地址固定为 `https://media.yxswy.com/third-party/ffmpeg-9.1/`；本机准备材料与真正公网部署分别记录。应用包应包含这些材料，分发页面也应提供 FFmpeg 归属与对应源码下载入口。
+
+参考：[FFmpeg 官方源码与发行签名](https://ffmpeg.org/download.html)、[官方许可说明](https://ffmpeg.org/legal.html)。
 
 ## 安全调用
 
