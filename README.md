@@ -77,4 +77,5 @@ cargo run -p media-core --features test-fixtures --example acceptance_server
 - [产品范围](PRODUCT.md)
 - [实施计划](docs/roadmap.md)
 - [开发约定](AGENTS.md)
+- [仓库与 Actions 约定](docs/github.md)
 - [实际验证记录](docs/validation.md)
