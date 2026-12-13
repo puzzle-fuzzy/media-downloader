@@ -12,8 +12,12 @@
     "typecheck": "tsc --project web/tsconfig.json --noEmit",
     "test:web": "bun test ./web/src",
     "test:core": "cargo test -p media-core",
-    "verify": "bun run typecheck && bun run test:web && bun run build:web && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-features",
-    "test:media": "cargo test -p media-core --features test-fixtures --test media_pipeline"
+    "verify": "bun run typecheck && bun run test:web && bun run test:release && bun run build:web && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-features",
+    "test:media": "cargo test -p media-core --features test-fixtures --test media_pipeline",
+    "release:build": "bun scripts/build-release.ts",
+    "release:prepare": "bun scripts/release/prepare.ts",
+    "test:release": "bun test scripts/release",
+    "acceptance:update:mac": "bun scripts/updater-smoke.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.5",

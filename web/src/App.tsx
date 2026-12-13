@@ -7,6 +7,7 @@ import {
 	Folder,
 	History,
 	LoaderCircle,
+	RefreshCw,
 	RotateCw,
 	X,
 } from "lucide-react";
@@ -32,8 +33,16 @@ import {
 	progress,
 	received,
 } from "./format";
+import { UpdateDialog } from "./UpdateDialog";
+import type { UpdateBridge } from "./update-bridge";
 
-export function App({ source: api = bridge }: { source?: Bridge }) {
+export function App({
+	source: api = bridge,
+	updateSource,
+}: {
+	source?: Bridge;
+	updateSource?: UpdateBridge;
+}) {
 	const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [loadError, setLoadError] = useState<string | null>(null);
@@ -47,6 +56,8 @@ export function App({ source: api = bridge }: { source?: Bridge }) {
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [historyOpen, setHistoryOpen] = useState(false);
+	const [updateOpen, setUpdateOpen] = useState(false);
+	const updateButton = useRef<HTMLButtonElement>(null);
 	const mounted = useRef(false);
 	const snapshotRevision = useRef(0);
 	const parsingLock = useRef(false);
@@ -242,21 +253,31 @@ export function App({ source: api = bridge }: { source?: Bridge }) {
 					<ArrowDownToLine aria-hidden="true" size={21} strokeWidth={1.8} />
 					<h1>媒体下载</h1>
 				</div>
-				<button
-					className="button secondary"
-					ref={historyButton}
-					onClick={() => {
-						historyReturnFocus.current = "history";
-						setError(null);
-						setHistoryOpen(true);
-					}}
-				>
-					<History size={16} aria-hidden="true" />
-					历史记录
-					{historyTasks.length > 0 && (
-						<span className="count">{historyTasks.length}</span>
-					)}
-				</button>
+				<div className="header-actions">
+					<button
+						className="button secondary"
+						ref={updateButton}
+						onClick={() => setUpdateOpen(true)}
+					>
+						<RefreshCw size={15} aria-hidden="true" />
+						版本更新
+					</button>
+					<button
+						className="button secondary"
+						ref={historyButton}
+						onClick={() => {
+							historyReturnFocus.current = "history";
+							setError(null);
+							setHistoryOpen(true);
+						}}
+					>
+						<History size={16} aria-hidden="true" />
+						历史记录
+						{historyTasks.length > 0 && (
+							<span className="count">{historyTasks.length}</span>
+						)}
+					</button>
+				</div>
 			</header>
 
 			{loadError && (
@@ -412,6 +433,16 @@ export function App({ source: api = bridge }: { source?: Bridge }) {
 					<p className="empty-state">暂无进行中的下载</p>
 				)}
 			</section>
+
+			{updateOpen && (
+				<UpdateDialog
+					source={updateSource}
+					onClose={() => {
+						setUpdateOpen(false);
+						updateButton.current?.focus();
+					}}
+				/>
+			)}
 
 			<dialog
 				ref={historyDialog}

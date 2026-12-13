@@ -71,6 +71,83 @@ h2 {
 	align-items: center;
 	gap: 10px;
 }
+.header-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.update-dialog {
+	width: min(520px, calc(100vw - 32px));
+}
+.update-body {
+	min-height: 225px;
+	padding: 22px;
+	overflow: auto;
+}
+.update-versions {
+	margin: 0 0 20px;
+	font-size: 13px;
+}
+.update-versions > div {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 18px;
+	margin-top: 8px;
+}
+.update-versions dt {
+	color: var(--muted);
+}
+.update-versions dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+}
+.update-status {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 14px;
+	font-weight: 550;
+	line-height: 1.6;
+}
+.update-message {
+	margin-top: 8px;
+	font-size: 13px;
+	line-height: 1.7;
+	color: var(--muted);
+	overflow-wrap: anywhere;
+}
+.update-download,
+.update-background-note {
+	margin-top: 12px;
+}
+.update-notes {
+	margin-top: 22px;
+	padding-top: 17px;
+	border-top: 1px solid var(--line);
+}
+.update-notes h3 {
+	margin: 0 0 8px;
+	font-size: 13px;
+	font-weight: 550;
+}
+.update-notes p {
+	font-size: 13px;
+	line-height: 1.8;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.update-footer {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	min-height: 66px;
+	padding: 14px 22px;
+	border-top: 1px solid var(--line);
+	flex-shrink: 0;
+}
 h1 {
 	font-size: 22px;
 	font-weight: 650;
@@ -437,8 +514,13 @@ select {
 	h1 {
 		font-size: 20px;
 	}
-	.app-header > .button {
+	.header-actions > .button {
 		padding: 6px 9px;
+		font-size: 12px;
+	}
+	.header-actions {
+		gap: 6px;
+		flex-wrap: wrap;
 	}
 	.source-row {
 		gap: 7px;
