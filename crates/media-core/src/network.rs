@@ -418,6 +418,8 @@ impl Network {
             if received > crate::MAX_BYTES || expected.is_some_and(|size| received > size) {
                 return Err(DownloadError::Limit);
             }
+            // 未知总量及下载期间余量变化，都要在下一次写入前保留系统余量。
+            crate::space::ensure_room(path, chunk.len() as u64)?;
             // 写不进去多半是磁盘满了：那要说成空间不够，不是笼统的"存储失败"。
             file.write_all(&chunk)
                 .await

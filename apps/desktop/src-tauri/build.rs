@@ -2,6 +2,11 @@ use base64::Engine as _;
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    if env::var_os("CARGO_FEATURE_MEDIA_FIXTURES").is_some()
+        && env::var("PROFILE").as_deref() != Ok("debug")
+    {
+        panic!("隔离媒体验收仅允许 debug 构建，不能进入正式发行");
+    }
     println!("cargo:rerun-if-env-changed=MEDIA_DOWNLOADER_UPDATER_PUBLIC_KEY");
     println!("cargo:rerun-if-env-changed=MEDIA_DOWNLOADER_UPDATER_TEST_ENDPOINT");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"))

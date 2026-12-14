@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
-    Arc,
+    Arc, RwLock,
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 
-use media_core::Engine;
+use media_core::{DownloadError, Engine};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -19,12 +19,17 @@ use tokio::task::JoinHandle;
 enum Body {
     Bytes(Vec<u8>),
     Slow(Vec<u8>),
+    UnknownLengthSlow(Vec<u8>),
+    Disconnect(Vec<u8>),
+    DisconnectOnce(Vec<u8>, Arc<AtomicUsize>),
     Redirect(String),
+    Status(u16),
 }
 
 struct Fixture {
     origin: String,
     requests: Arc<AtomicUsize>,
+    routes: Arc<RwLock<HashMap<String, Body>>>,
     task: JoinHandle<()>,
 }
 
@@ -40,10 +45,11 @@ impl Fixture {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(AtomicUsize::new(0));
         let counted = requests.clone();
-        let routes = Arc::new(routes);
+        let routes = Arc::new(RwLock::new(routes));
+        let served = routes.clone();
         let task = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let routes = routes.clone();
+                let routes = served.clone();
                 let counted = counted.clone();
                 tokio::spawn(async move {
                     let mut request = Vec::new();
@@ -64,18 +70,38 @@ impl Fixture {
                     let head = words.next() == Some("HEAD");
                     let target = words.next().unwrap_or("/");
                     let path = target.split('?').next().unwrap_or(target);
-                    let Some(body) = routes.get(path) else {
+                    let body = routes.read().unwrap().get(path).cloned();
+                    let Some(body) = body else {
                         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                         return;
                     };
-                    if let Body::Redirect(location) = body {
+                    if let Body::Redirect(location) = &body {
                         let header = format!(
                             "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         );
                         let _ = stream.write_all(header.as_bytes()).await;
                         return;
                     }
-                    let (Body::Bytes(bytes) | Body::Slow(bytes)) = body else {
+                    if let Body::Status(status) = &body {
+                        let header = format!(
+                            "HTTP/1.1 {status} Fixture Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        return;
+                    }
+                    let disconnect = match &body {
+                        Body::Disconnect(_) => true,
+                        Body::DisconnectOnce(_, attempts) => {
+                            attempts.fetch_add(1, Ordering::SeqCst) == 0
+                        }
+                        _ => false,
+                    };
+                    let (Body::Bytes(bytes)
+                    | Body::Slow(bytes)
+                    | Body::UnknownLengthSlow(bytes)
+                    | Body::Disconnect(bytes)
+                    | Body::DisconnectOnce(bytes, _)) = &body
+                    else {
                         return;
                     };
                     let range = request.lines().find_map(|line| {
@@ -108,11 +134,21 @@ impl Fixture {
                     } else {
                         "video/mp2t"
                     };
+                    let length = if matches!(body, Body::UnknownLengthSlow(_)) {
+                        String::new()
+                    } else {
+                        format!("Content-Length: {}\r\n", payload.len())
+                    };
                     let header = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n{extra}Connection: close\r\n\r\n",
-                        payload.len()
+                        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{length}Accept-Ranges: bytes\r\n{extra}Connection: close\r\n\r\n"
                     );
                     if stream.write_all(header.as_bytes()).await.is_err() || head {
+                        return;
+                    }
+                    if disconnect {
+                        // 保留真实 Content-Length，仅发送部分响应后断开连接。
+                        let _ = stream.write_all(&payload[..payload.len() / 2]).await;
+                        let _ = stream.shutdown().await;
                         return;
                     }
                     if matches!(body, Body::Slow(_)) {
@@ -121,6 +157,13 @@ impl Fixture {
                                 return;
                             }
                             tokio::time::sleep(Duration::from_millis(40)).await;
+                        }
+                    } else if matches!(body, Body::UnknownLengthSlow(_)) {
+                        for chunk in payload.chunks(4096) {
+                            if stream.write_all(chunk).await.is_err() {
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_millis(5)).await;
                         }
                     } else {
                         let _ = stream.write_all(payload).await;
@@ -131,8 +174,13 @@ impl Fixture {
         Self {
             origin,
             requests,
+            routes,
             task,
         }
+    }
+
+    fn set_route(&self, path: &str, body: Body) {
+        self.routes.write().unwrap().insert(path.to_owned(), body);
     }
 }
 
@@ -268,6 +316,59 @@ async fn start(engine: &Engine, source: &str) -> String {
         .unwrap()
 }
 
+// 仅用于原 owner 已 shutdown 并 drop 后的恢复；并行 fork 的子进程可能在 exec 前
+// 短暂继承 flock 文件描述符。真实持锁者不会被绕过，超时仍原样返回 Busy。
+async fn reopen_fixture_after_drop(
+    data: &Path,
+    folder: &Path,
+    origin: &str,
+) -> media_core::Result<Engine> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match Engine::open_fixture(data.to_path_buf(), folder.to_path_buf(), origin).await {
+            Err(DownloadError::Busy) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn failed_task(engine: &Engine, id: &str, error: DownloadError) -> media_core::Task {
+    let task = engine
+        .snapshot()
+        .tasks
+        .into_iter()
+        .find(|task| task.id == id)
+        .unwrap();
+    assert_eq!(task.phase, media_core::Phase::Failed);
+    assert_eq!(task.error.as_deref(), Some(error.to_string().as_str()));
+    assert!(task.progress.is_none(), "失败不能继续显示完成百分比");
+    assert!(task.file_name.is_none(), "失败不能登记成品文件名");
+    assert!(task.file_size.is_none(), "失败不能登记成品大小");
+    assert!(engine.completed_path(id).is_err(), "失败不能提供假成品");
+    task
+}
+
+fn completed_task(engine: &Engine, id: &str) -> media_core::Task {
+    let path = engine.completed_path(id).unwrap();
+    let actual_size = std::fs::metadata(path).unwrap().len();
+    let task = engine
+        .snapshot()
+        .tasks
+        .into_iter()
+        .find(|task| task.id == id)
+        .unwrap();
+    assert_eq!(task.phase, media_core::Phase::Completed);
+    assert!(actual_size > 0);
+    assert_eq!(
+        task.file_size,
+        Some(actual_size),
+        "成品大小必须来自实际发布文件，不能使用网络接收量代替"
+    );
+    task
+}
+
 #[tokio::test]
 async fn real_mp4_round_trip_preserves_existing_file_and_safe_history() {
     let temporary = TempDir::new().unwrap();
@@ -294,6 +395,7 @@ async fn real_mp4_round_trip_preserves_existing_file_and_safe_history() {
         engine.snapshot()
     );
     let first_path = engine.completed_path(&first).unwrap();
+    completed_task(&engine, &first);
     let first_bytes = std::fs::read(&first_path).unwrap();
     assert_media(&first_path);
     let second = start(&engine, &source).await;
@@ -304,6 +406,7 @@ async fn real_mp4_round_trip_preserves_existing_file_and_safe_history() {
         engine.snapshot()
     );
     let second_path = engine.completed_path(&second).unwrap();
+    completed_task(&engine, &second);
     assert_ne!(first_path, second_path, "同名任务应生成不同的成品路径");
     assert_eq!(
         std::fs::read(&first_path).unwrap(),
@@ -323,17 +426,16 @@ async fn real_mp4_round_trip_preserves_existing_file_and_safe_history() {
         }
     }
     drop(engine);
-    let restored = Engine::open_fixture(data, folder, &fixture.origin)
+    let restored = reopen_fixture_after_drop(&data, &folder, &fixture.origin)
         .await
         .unwrap();
     assert_eq!(phase(&restored, &first), "completed");
     assert_eq!(restored.completed_path(&first).unwrap(), first_path);
+    completed_task(&restored, &first);
     restored.shutdown().await;
 }
 
-#[tokio::test]
-async fn real_hls_master_merges_separate_audio_and_video() {
-    let temporary = TempDir::new().unwrap();
+fn separate_hls_routes(folder: &Path) -> HashMap<String, Body> {
     ffmpeg(
         &[
             "-f",
@@ -363,7 +465,7 @@ async fn real_hls_master_merges_separate_audio_and_video() {
             "video-%03d.m4s",
             "video.m3u8",
         ],
-        temporary.path(),
+        folder,
     );
     ffmpeg(
         &[
@@ -388,11 +490,11 @@ async fn real_hls_master_merges_separate_audio_and_video() {
             "audio-%03d.m4s",
             "audio.m3u8",
         ],
-        temporary.path(),
+        folder,
     );
     let master = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=160x90,AUDIO=\"audio\"\nvideo.m3u8\n";
     let mut routes = HashMap::from([("/master.m3u8".to_owned(), Body::Bytes(master.to_vec()))]);
-    for entry in std::fs::read_dir(temporary.path()).unwrap() {
+    for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         if path.is_file() {
             routes.insert(
@@ -401,7 +503,13 @@ async fn real_hls_master_merges_separate_audio_and_video() {
             );
         }
     }
-    let fixture = Fixture::new(routes).await;
+    routes
+}
+
+#[tokio::test]
+async fn real_hls_master_merges_separate_audio_and_video() {
+    let temporary = TempDir::new().unwrap();
+    let fixture = Fixture::new(separate_hls_routes(temporary.path())).await;
     let engine = Engine::open_fixture(
         temporary.path().join("data"),
         temporary.path().join("downloads"),
@@ -416,8 +524,371 @@ async fn real_hls_master_merges_separate_audio_and_video() {
         "{:?}",
         engine.snapshot()
     );
+    completed_task(&engine, &id);
     assert_media(&engine.completed_path(&id).unwrap());
     engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn disconnected_mp4_cleans_partial_file_and_reparse_recovers() {
+    let temporary = TempDir::new().unwrap();
+    let bytes = sample(temporary.path());
+    let fixture = Fixture::new(HashMap::from([(
+        "/network.mp4".to_owned(),
+        Body::Bytes(bytes.clone()),
+    )]))
+    .await;
+    let folder = temporary.path().join("downloads");
+    let engine = Engine::open_fixture(
+        temporary.path().join("data"),
+        folder.clone(),
+        &fixture.origin,
+    )
+    .await
+    .unwrap();
+    let source = format!("{}/network.mp4", fixture.origin);
+    let preview = engine.preview(&source).await.unwrap();
+    fixture.set_route("/network.mp4", Body::Disconnect(bytes.clone()));
+    let failed = engine
+        .start(&preview.id, &preview.variants[0].id)
+        .await
+        .unwrap();
+    assert_eq!(settled(&engine, &failed).await, "failed");
+    let task = failed_task(&engine, &failed, DownloadError::Network);
+    assert!(task.bytes_received > 0, "必须实际收到部分媒体后再断网");
+    assert!(task.total_bytes.unwrap() > task.bytes_received);
+    assert!(
+        std::fs::read_dir(&folder).unwrap().next().is_none(),
+        "断网失败应移除半成品和任务暂存目录"
+    );
+
+    fixture.set_route("/network.mp4", Body::UnknownLengthSlow(bytes));
+    let recovered = start(&engine, &source).await;
+    assert_ne!(failed, recovered, "重新解析应创建新任务");
+    assert_eq!(settled(&engine, &recovered).await, "completed");
+    assert_eq!(phase(&engine, &failed), "failed");
+    assert!(
+        completed_task(&engine, &recovered).total_bytes.is_none(),
+        "未知长度来源恢复后仍不能编造总量"
+    );
+    assert_media(&engine.completed_path(&recovered).unwrap());
+    engine.shutdown().await;
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn expired_link_preserves_existing_file_and_fresh_source_recovers() {
+    let temporary = TempDir::new().unwrap();
+    let bytes = sample(temporary.path());
+    let fixture = Fixture::new(HashMap::from([(
+        "/signed.mp4".to_owned(),
+        Body::Bytes(bytes.clone()),
+    )]))
+    .await;
+    let data = temporary.path().join("data");
+    let folder = temporary.path().join("downloads");
+    let engine = Engine::open_fixture(data.clone(), folder.clone(), &fixture.origin)
+        .await
+        .unwrap();
+    let existing = folder.join("signed.mp4");
+    let original = b"already present user file";
+    std::fs::write(&existing, original).unwrap();
+    let expired_source = format!(
+        "{}/signed.mp4?token=expired-private-signature",
+        fixture.origin
+    );
+    let preview = engine.preview(&expired_source).await.unwrap();
+    fixture.set_route("/signed.mp4", Body::Status(410));
+    let failed = engine
+        .start(&preview.id, &preview.variants[0].id)
+        .await
+        .unwrap();
+    assert_eq!(settled(&engine, &failed).await, "failed");
+    failed_task(&engine, &failed, DownloadError::SourceUnavailable);
+    assert_eq!(std::fs::read(&existing).unwrap(), original);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    assert_eq!(
+        engine.preview(&expired_source).await.unwrap_err(),
+        DownloadError::SourceUnavailable,
+        "仍然过期的来源不能产生新的解析结果"
+    );
+    assert_eq!(engine.snapshot().tasks.len(), 1);
+
+    fixture.set_route("/signed.mp4", Body::Bytes(bytes));
+    let recovered = start(
+        &engine,
+        &format!(
+            "{}/signed.mp4?token=renewed-private-signature",
+            fixture.origin
+        ),
+    )
+    .await;
+    assert_ne!(recovered, failed);
+    assert_eq!(settled(&engine, &recovered).await, "completed");
+    let completed = engine.completed_path(&recovered).unwrap();
+    completed_task(&engine, &recovered);
+    assert_ne!(completed, existing, "恢复下载不能覆盖已有同名文件");
+    assert_media(&completed);
+    assert_eq!(std::fs::read(&existing).unwrap(), original);
+    engine.shutdown().await;
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    let history = std::fs::read_to_string(data.join("history.json")).unwrap();
+    assert!(!history.contains("private-signature"));
+    assert!(!history.contains(&fixture.origin));
+}
+
+#[tokio::test]
+async fn interrupted_hls_segment_retries_without_double_counting_bytes() {
+    let temporary = TempDir::new().unwrap();
+    let mut routes = separate_hls_routes(temporary.path());
+    let expected_bytes: u64 = routes
+        .iter()
+        .filter(|(path, _)| !path.ends_with(".m3u8"))
+        .map(|(_, body)| match body {
+            Body::Bytes(bytes) => bytes.len() as u64,
+            _ => unreachable!(),
+        })
+        .sum();
+    let Body::Bytes(segment) = routes.remove("/video-000.m4s").unwrap() else {
+        unreachable!()
+    };
+    let attempts = Arc::new(AtomicUsize::new(0));
+    routes.insert(
+        "/video-000.m4s".to_owned(),
+        Body::DisconnectOnce(segment, attempts.clone()),
+    );
+    let fixture = Fixture::new(routes).await;
+    let folder = temporary.path().join("downloads");
+    let engine = Engine::open_fixture(
+        temporary.path().join("data"),
+        folder.clone(),
+        &fixture.origin,
+    )
+    .await
+    .unwrap();
+    let id = start(&engine, &format!("{}/master.m3u8", fixture.origin)).await;
+    assert_eq!(settled(&engine, &id).await, "completed");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "断流分片必须真实重试");
+    let task = completed_task(&engine, &id);
+    assert_eq!(
+        task.bytes_received, expected_bytes,
+        "失败分片的部分字节不能重复累计为有效下载量"
+    );
+    assert_media(&engine.completed_path(&id).unwrap());
+    engine.shutdown().await;
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn persistently_disconnected_hls_leaves_no_output_and_reparse_recovers() {
+    let temporary = TempDir::new().unwrap();
+    let mut routes = separate_hls_routes(temporary.path());
+    let Body::Bytes(segment) = routes.remove("/video-000.m4s").unwrap() else {
+        unreachable!()
+    };
+    routes.insert(
+        "/video-000.m4s".to_owned(),
+        Body::Disconnect(segment.clone()),
+    );
+    let fixture = Fixture::new(routes).await;
+    let folder = temporary.path().join("downloads");
+    let engine = Engine::open_fixture(
+        temporary.path().join("data"),
+        folder.clone(),
+        &fixture.origin,
+    )
+    .await
+    .unwrap();
+    let source = format!("{}/master.m3u8", fixture.origin);
+    let failed = start(&engine, &source).await;
+    assert_eq!(settled(&engine, &failed).await, "failed");
+    failed_task(&engine, &failed, DownloadError::Network);
+    assert!(
+        std::fs::read_dir(&folder).unwrap().next().is_none(),
+        "HLS 分片失败后必须清理整批暂存资源，不能发布半成品"
+    );
+
+    fixture.set_route("/video-000.m4s", Body::Bytes(segment));
+    let recovered = start(&engine, &source).await;
+    assert_ne!(recovered, failed);
+    assert_eq!(settled(&engine, &recovered).await, "completed");
+    assert_eq!(phase(&engine, &failed), "failed");
+    completed_task(&engine, &recovered);
+    assert_media(&engine.completed_path(&recovered).unwrap());
+    engine.shutdown().await;
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+}
+
+// 只能由创建独立小型磁盘映像的验收脚本启动，绝不在系统卷上填充。
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "需要验收脚本提供带 sentinel 的独立小容量挂载卷"]
+async fn real_low_space_preflight_streaming_and_recovery() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+
+    const MIB: u64 = 1024 * 1024;
+    const RESERVE: u64 = 200 * MIB;
+    const MAX_FILL: u64 = 256 * MIB;
+
+    fn fill_to(volume: &Path, path: &Path, target_free: u64) -> u64 {
+        let mut filler = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let block = vec![0xa5; MIB as usize];
+        let mut written = 0_u64;
+        loop {
+            let free = fs4::available_space(volume).unwrap();
+            if free <= target_free {
+                break;
+            }
+            assert!(written < MAX_FILL, "独立卷填充不能超过 256 MiB");
+            let length = (free - target_free).min(MIB).min(MAX_FILL - written);
+            filler.write_all(&block[..length as usize]).unwrap();
+            filler.sync_all().unwrap();
+            written += length;
+        }
+        println!(
+            "low-space fixture: filler={written}, available={}",
+            fs4::available_space(volume).unwrap()
+        );
+        written
+    }
+
+    async fn released(volume: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fs4::available_space(volume).unwrap() < RESERVE + 8 * MIB {
+            assert!(Instant::now() < deadline, "释放填充文件后卷空间未恢复");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    let supplied = std::env::var_os("MEDIA_ACCEPTANCE_LOW_SPACE_DIR")
+        .expect("仅通过独立磁盘映像验收脚本运行本测试");
+    let volume = std::fs::canonicalize(supplied).unwrap();
+    assert_eq!(
+        std::fs::read(volume.join(".media-acceptance-volume")).unwrap(),
+        b"media-low-space-v1\n",
+        "必须有本测试专属的卷根 sentinel"
+    );
+    let volume_device = volume.metadata().unwrap().dev();
+    assert_ne!(
+        volume_device,
+        volume.parent().unwrap().metadata().unwrap().dev(),
+        "环境变量必须指向独立挂载卷根目录"
+    );
+    for system_path in [
+        PathBuf::from("/"),
+        std::env::temp_dir(),
+        std::env::current_dir().unwrap(),
+    ] {
+        assert_ne!(
+            volume_device,
+            system_path.metadata().unwrap().dev(),
+            "禁止填充系统盘、临时目录所在盘或代码库所在盘"
+        );
+    }
+    assert!(fs4::total_space(&volume).unwrap() <= 512 * MIB);
+    let initial_free = fs4::available_space(&volume).unwrap();
+    assert!(
+        (RESERVE + 8 * MIB..=512 * MIB).contains(&initial_free),
+        "验收卷初始余量必须在 208–512 MiB，实际 {initial_free}"
+    );
+    println!("low-space fixture: initial available={initial_free}");
+    let owned = tempfile::Builder::new()
+        .prefix("media-low-space-")
+        .tempdir_in(&volume)
+        .unwrap();
+    let temporary = TempDir::new().unwrap();
+    let bytes = sample(temporary.path());
+    let fixture = Fixture::new(HashMap::from([(
+        "/disk.mp4".to_owned(),
+        Body::Bytes(bytes.clone()),
+    )]))
+    .await;
+    let folder = owned.path().join("downloads");
+    let filler = owned.path().join("space-fill.bin");
+    let engine = Engine::open_fixture(
+        temporary.path().join("data"),
+        folder.clone(),
+        &fixture.origin,
+    )
+    .await
+    .unwrap();
+    let existing = folder.join("disk.mp4");
+    let original = b"existing file must survive low-space failure";
+    std::fs::write(&existing, original).unwrap();
+    let source = format!("{}/disk.mp4", fixture.origin);
+    let prepared = engine.preview(&source).await.unwrap();
+
+    assert!(fill_to(&volume, &filler, RESERVE - MIB) <= MAX_FILL);
+    assert!(fs4::available_space(&volume).unwrap() < RESERVE);
+    assert_eq!(
+        engine
+            .start(&prepared.id, &prepared.variants[0].id)
+            .await
+            .unwrap_err(),
+        DownloadError::NoSpace
+    );
+    assert!(engine.snapshot().tasks.is_empty(), "预检失败不能登记任务");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    assert_eq!(std::fs::read(&existing).unwrap(), original);
+    std::fs::remove_file(&filler).unwrap();
+    released(&volume).await;
+
+    // 合法 ISO-BMFF free box 增大响应，不改变两秒音视频内容。
+    let mut padded = bytes;
+    let padding = 256 * 1024_u32;
+    padded.extend_from_slice(&(padding + 8).to_be_bytes());
+    padded.extend_from_slice(b"free");
+    padded.resize(padded.len() + padding as usize, 0);
+    let full_size = padded.len() as u64;
+    fixture.set_route("/disk.mp4", Body::UnknownLengthSlow(padded));
+    let prepared = engine.preview(&source).await.unwrap();
+    assert!(fill_to(&volume, &filler, RESERVE + 64 * 1024) <= MAX_FILL);
+    let streaming_free = fs4::available_space(&volume).unwrap();
+    assert!(
+        (RESERVE + 16 * 1024..=RESERVE + 64 * 1024).contains(&streaming_free),
+        "流式写入前必须仍有少量高于保留线的可用空间，实际 {streaming_free}"
+    );
+    let failed = engine
+        .start(&prepared.id, &prepared.variants[0].id)
+        .await
+        .unwrap();
+    assert_eq!(settled(&engine, &failed).await, "failed");
+    let task = failed_task(&engine, &failed, DownloadError::NoSpace);
+    assert!(task.total_bytes.is_none(), "必须覆盖未知 Content-Length");
+    assert!(
+        task.bytes_received > 0 && task.bytes_received < full_size,
+        "必须实际写入部分媒体后因余量不足停止"
+    );
+    println!(
+        "low-space fixture: streaming received={}, source={full_size}",
+        task.bytes_received
+    );
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    assert_eq!(std::fs::read(&existing).unwrap(), original);
+    assert!(fs4::available_space(&volume).unwrap() >= RESERVE);
+
+    std::fs::remove_file(&filler).unwrap();
+    released(&volume).await;
+    let recovered = start(&engine, &source).await;
+    assert_ne!(recovered, failed);
+    assert_eq!(settled(&engine, &recovered).await, "completed");
+    let completed = engine.completed_path(&recovered).unwrap();
+    let task = completed_task(&engine, &recovered);
+    assert!(
+        task.bytes_received > task.file_size.unwrap(),
+        "256 KiB free box 只计入来源接收量，不能被改写成成品尺寸"
+    );
+    assert_ne!(completed, existing);
+    assert_media(&completed);
+    assert_eq!(std::fs::read(&existing).unwrap(), original);
+    engine.shutdown().await;
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    println!("low-space fixture: preflight, streaming guard and recovery passed");
 }
 
 #[tokio::test]
@@ -481,6 +952,37 @@ async fn fixture_exception_cannot_escape_origin_and_live_is_rejected() {
 }
 
 #[tokio::test]
+async fn live_engine_is_not_bypassed_by_bounded_reopen() {
+    let temporary = TempDir::new().unwrap();
+    let fixture = Fixture::new(HashMap::new()).await;
+    let data = temporary.path().join("data");
+    let folder = temporary.path().join("downloads");
+    let owner = Engine::open_fixture(data.clone(), folder.clone(), &fixture.origin)
+        .await
+        .unwrap();
+    let history = std::fs::read(data.join("history.json")).unwrap();
+    assert!(matches!(
+        Engine::open_fixture(data.clone(), folder.clone(), &fixture.origin).await,
+        Err(DownloadError::Busy)
+    ));
+    assert!(matches!(
+        reopen_fixture_after_drop(&data, &folder, &fixture.origin).await,
+        Err(DownloadError::Busy)
+    ));
+    assert_eq!(
+        std::fs::read(data.join("history.json")).unwrap(),
+        history,
+        "另一真实实例持锁时，等待恢复也不能修改历史"
+    );
+    owner.shutdown().await;
+    drop(owner);
+    let restored = reopen_fixture_after_drop(&data, &folder, &fixture.origin)
+        .await
+        .unwrap();
+    restored.shutdown().await;
+}
+
+#[tokio::test]
 async fn cancellation_waits_for_task_to_stop_and_persists() {
     let temporary = TempDir::new().unwrap();
     let bytes = sample(temporary.path());
@@ -502,7 +1004,7 @@ async fn cancellation_waits_for_task_to_stop_and_persists() {
     );
     engine.shutdown().await;
     drop(engine);
-    let restored = Engine::open_fixture(data, folder, &fixture.origin)
+    let restored = reopen_fixture_after_drop(&data, &folder, &fixture.origin)
         .await
         .unwrap();
     assert_eq!(phase(&restored, &id), "cancelled");

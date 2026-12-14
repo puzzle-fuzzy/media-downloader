@@ -140,6 +140,13 @@ fn fixtures(folder: &Path) -> Result<HashMap<String, Vec<u8>>, Box<dyn std::erro
         "/fixture/live.m3u8".into(),
         b"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nvideo-000.ts\n".to_vec(),
     );
+    // 合法 free box 扩大下载体积，测试未知总量写入时的低空间保护。
+    let mut unbounded = files["/fixture/sample.mp4"].clone();
+    let padding = 256 * 1024_u32;
+    unbounded.extend_from_slice(&padding.to_be_bytes());
+    unbounded.extend_from_slice(b"free");
+    unbounded.resize(unbounded.len() + padding as usize - 8, 0);
+    files.insert("/fixture/unbounded.mp4".into(), unbounded);
     Ok(files)
 }
 
@@ -323,15 +330,27 @@ async fn connection(
                 .push_str(&format!("Content-Range: bytes {start}-{end}/{total}\r\n"));
         }
     }
+    let unbounded = path == "/fixture/unbounded.mp4" && response.status == "200 OK";
+    let length = if unbounded {
+        String::new()
+    } else {
+        format!("Content-Length: {}\r\n", response.bytes.len())
+    };
     let headers = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{}Connection: close\r\n\r\n",
-        response.status,
-        response.kind,
-        response.bytes.len(),
-        response.extra
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\n{length}Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{}Connection: close\r\n\r\n",
+        response.status, response.kind, response.extra
     );
     if stream.write_all(headers.as_bytes()).await.is_ok() && method != "HEAD" {
-        let _ = stream.write_all(&response.bytes).await;
+        if unbounded {
+            for chunk in response.bytes.chunks(512) {
+                if stream.write_all(chunk).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        } else {
+            let _ = stream.write_all(&response.bytes).await;
+        }
     }
 }
 
@@ -360,6 +379,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("合成 MP4：{origin}/fixture/sample.mp4");
     println!("独立音轨 HLS：{origin}/fixture/master.m3u8");
     println!("拒绝直播样本：{origin}/fixture/live.m3u8");
+    if let Some(path) = std::env::var_os("MEDIA_DOWNLOADER_ACCEPTANCE_INFO_PATH") {
+        std::fs::write(
+            path,
+            serde_json::to_vec(&json!({"origin": origin.as_str()}))?,
+        )?;
+    }
     println!("数据仅保存在临时目录；Ctrl+C 退出并清理。");
     loop {
         tokio::select! {
