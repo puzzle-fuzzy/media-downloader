@@ -6,6 +6,9 @@ fn accepts_supported_share_text_and_rejects_ambiguous_or_spoofed_links() {
     for input in [
         "2.31 复制打开抖音，看这个视频 https://v.douyin.com/abc123/ 视频分享",
         "【测试视频】\nhttps://b23.tv/abc123 。",
+        "分享 HTTPS://v.douyin.com/abc123/ 视频",
+        "【测试视频】HTTPS://v.douyin.com/abc123/",
+        "分享https://b23.tv/abc123",
     ] {
         assert!(input_url(input).is_ok());
     }
@@ -18,6 +21,24 @@ fn accepts_supported_share_text_and_rejects_ambiguous_or_spoofed_links() {
         assert!(input_url(input).is_err(), "{input}");
     }
     assert!(platform(&input_url("https://example.test/sample.mp4").unwrap()).is_none());
+}
+
+#[test]
+fn schemes_remain_case_insensitive_for_direct_and_platform_urls() {
+    for input in [
+        "HTTPS://example.test/sample.mp4",
+        "hTtPs://www.bilibili.com/video/BV17x411w7KC",
+        "HTTP://example.test/sample.mp4",
+    ] {
+        assert!(input_url(input).is_ok(), "{input}");
+    }
+    for input in [
+        "FILE:///private/video.mp4",
+        "分享 HTTPS://v.douyin.com/a https://b23.tv/b",
+        "分享 HTTPS://www.douyin.com.evil.test/video/123",
+    ] {
+        assert!(input_url(input).is_err(), "{input}");
+    }
 }
 
 #[test]

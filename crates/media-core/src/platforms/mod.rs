@@ -52,19 +52,22 @@ pub(crate) fn input_url(input: &str) -> Result<Url> {
     if input.len() > 16_384 {
         return Err(DownloadError::InvalidSource);
     }
+    let lower = input.to_ascii_lowercase();
+    // URL scheme 本身不区分大小写；无空格的分享文案仍继续提取平台链接。
     if !input.chars().any(char::is_whitespace)
-        && (input.starts_with("https://") || input.starts_with("http://"))
+        && (lower.starts_with("https://") || lower.starts_with("http://"))
     {
         return source_url(input);
     }
-    let starts: Vec<_> = input
+    let starts: Vec<_> = lower
         .match_indices("http://")
-        .chain(input.match_indices("https://"))
+        .chain(lower.match_indices("https://"))
+        .map(|(index, _)| index)
         .collect();
     if starts.len() != 1 {
         return Err(DownloadError::InvalidSource);
     }
-    let text = &input[starts[0].0..];
+    let text = &input[starts[0]..];
     let end = text
         .find(|c: char| c.is_whitespace() || "，。！？；、<>\"'“”‘’（）【】".contains(c))
         .unwrap_or(text.len());
