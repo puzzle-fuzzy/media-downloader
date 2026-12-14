@@ -183,6 +183,7 @@ async fn platform_links_download_merge_and_keep_sources_out_of_history() {
     for source in [
         "https://b23.tv/b-short",
         "分享 https://v.douyin.com/d-short",
+        "https://www.douyin.com/jingxuan?modal_id=12345",
     ] {
         let preview = engine.preview(source).await.unwrap();
         let id = engine

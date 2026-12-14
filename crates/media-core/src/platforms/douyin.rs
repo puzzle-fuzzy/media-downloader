@@ -6,19 +6,35 @@ const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) 
 
 fn video_id(url: &Url) -> Result<String> {
     let path: Vec<_> = url.path().trim_matches('/').split('/').collect();
+    let modal_ids: Vec<_> = url
+        .query_pairs()
+        .filter(|(key, _)| key == "modal_id")
+        .collect();
+    let modal_id = match modal_ids.as_slice() {
+        [] => None,
+        [(_, value)] => Some(value.as_ref()),
+        _ => return Err(DownloadError::InvalidSource),
+    };
     let id = match path.as_slice() {
-        ["video", id] | ["share", "video", id] => Some((*id).to_owned()),
-        [""] | ["user", _] => url
-            .query_pairs()
-            .find(|(key, _)| key == "modal_id")
-            .map(|(_, value)| value.into_owned()),
-        _ => None,
+        ["video", id] | ["share", "video", id] => {
+            if modal_id.is_some_and(|modal| modal != *id) {
+                return Err(DownloadError::InvalidSource);
+            }
+            Some(*id)
+        }
+        ["note" | "live", ..] | ["share", "slides", ..] => return Err(DownloadError::Unsupported),
+        // 精选、推荐、搜索、个人页等浏览入口通过 modal_id 指定当前打开的视频。
+        // 不向这些路由取媒体，统一使用经过校验的 ID 访问固定的移动分享页。
+        _ => modal_id,
     }
     .ok_or(DownloadError::Unsupported)?;
-    if !(1..=24).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_digit()) {
+    if !(1..=24).contains(&id.len())
+        || !id.bytes().all(|c| c.is_ascii_digit())
+        || id.bytes().all(|c| c == b'0')
+    {
         return Err(DownloadError::InvalidSource);
     }
-    Ok(id)
+    Ok(id.to_owned())
 }
 
 pub(super) async fn resolve(
@@ -202,6 +218,10 @@ mod tests {
             "https://www.iesdouyin.com/share/video/12345/",
             "https://www.douyin.com/?modal_id=12345",
             "https://www.douyin.com/user/test?modal_id=12345",
+            "https://www.douyin.com/jingxuan?modal_id=12345",
+            "https://www.douyin.com/recommend?modal_id=12345",
+            "https://www.douyin.com/discover?modal_id=12345",
+            "https://www.douyin.com/search/test?modal_id=12345",
         ] {
             assert_eq!(video_id(&Url::parse(input).unwrap()).unwrap(), "12345");
         }
@@ -210,8 +230,33 @@ mod tests {
             "https://www.douyin.com/note/12345",
             "https://www.douyin.com/video/not-id",
             "https://www.douyin.com/live/12345",
+            "https://www.douyin.com/note/12345?modal_id=12345",
+            "https://www.douyin.com/live/12345?modal_id=12345",
+            "https://www.douyin.com/share/slides/12345?modal_id=12345",
         ] {
             assert!(video_id(&Url::parse(input).unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn modal_ids_must_be_valid_unambiguous_and_match_explicit_video_paths() {
+        for input in [
+            "https://www.douyin.com/jingxuan?modal_id=",
+            "https://www.douyin.com/jingxuan?modal_id=0",
+            "https://www.douyin.com/jingxuan?modal_id=abc",
+            "https://www.douyin.com/jingxuan?modal_id=12345&modal_id=67890",
+            "https://www.douyin.com/video/12345?modal_id=67890",
+            "https://www.douyin.com/jingxuan?modal_id=1234567890123456789012345",
+        ] {
+            assert!(matches!(
+                video_id(&Url::parse(input).unwrap()),
+                Err(DownloadError::InvalidSource)
+            ));
+        }
+        assert_eq!(
+            video_id(&Url::parse("https://www.douyin.com/video/12345?modal_id=12345").unwrap())
+                .unwrap(),
+            "12345"
+        );
     }
 }

@@ -6,7 +6,7 @@
 
 | 来源 | 支持 |
 | --- | --- |
-| 抖音 | `douyin.com/video/数字ID`、`iesdouyin.com/share/video/数字ID/`、`v.douyin.com` 短链接，以及含 `modal_id` 的视频入口 |
+| 抖音 | `douyin.com/video/数字ID`、`iesdouyin.com/share/video/数字ID/`、`v.douyin.com` 短链接，以及精选 `/jingxuan`、推荐、搜索、个人页等带有唯一有效 `modal_id` 的视频入口；重复或与路径 ID 冲突的参数明确拒绝 |
 | B 站 | `bilibili.com/video/BV号`、`/video/av数字ID`、移动站和 `b23.tv` 短链接；默认第一 P，`?p=2` 选择第二 P |
 | 分享文案 | 可以粘贴包含一个抖音或 B 站链接的文案，多个链接明确拒绝 |
 | 原有来源 | MP4 直链与有限点播 M3U8 保持原流程 |
