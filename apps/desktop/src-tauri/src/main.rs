@@ -132,7 +132,14 @@ async fn open_engine(
     output: std::path::PathBuf,
 ) -> media_core::Result<Engine> {
     for attempt in 0..40 {
-        match Engine::open(data.clone(), output.clone()).await {
+        #[cfg(feature = "media-fixtures")]
+        let opened = match std::env::var("MEDIA_DOWNLOADER_MEDIA_FIXTURE_ORIGIN") {
+            Ok(origin) => Engine::open_fixture(data.clone(), output.clone(), &origin).await,
+            Err(_) => Engine::open(data.clone(), output.clone()).await,
+        };
+        #[cfg(not(feature = "media-fixtures"))]
+        let opened = Engine::open(data.clone(), output.clone()).await;
+        match opened {
             Err(media_core::DownloadError::Busy) if attempt < 39 => {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
@@ -167,6 +174,12 @@ fn main() {
             install_update
         ])
         .setup(|app| {
+            #[cfg(feature = "media-fixtures")]
+            if std::env::var_os("MEDIA_DOWNLOADER_MEDIA_FIXTURE_ORIGIN").is_some()
+                && let Some(window) = app.get_webview_window("main")
+            {
+                window.set_title("媒体下载 · 隔离验收")?;
+            }
             let data = std::env::var_os("MEDIA_DOWNLOADER_DATA_DIR")
                 .map(std::path::PathBuf::from)
                 .map_or_else(|| app.path().app_data_dir(), Ok)?;

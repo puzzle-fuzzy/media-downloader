@@ -22,4 +22,6 @@
 
 ## 后续
 
+2026-12-14 已补断流/过期/重新解析与 HLS 分片重试回归，修复损坏成品误判并加入完整解码；真实小容量卷验证预检、流式空间不足及释放后恢复，Mac 隔离包完成 MP4/HLS 保存与播放器/Finder 验收。真实结果及 Windows、干净系统和签名缺口见 [reliability-acceptance.md](reliability-acceptance.md)。这些源码修改尚未发布到公网安装包。
+
 已按独立需求接入 B 站、抖音免登录公开视频，实际支持范围与验证见 [platform-sources.md](platform-sources.md)。下载恢复、其他来源、扩展和 MCP 按真实需要逐项实施；云端处理、BT 和手机端另行设计。

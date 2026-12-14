@@ -46,6 +46,9 @@ pub struct Task {
     pub error: Option<String>,
     pub created_at: String,
     pub file_name: Option<String>,
+    /// 校验后成品的实际字节数，与网络接收量分别保存。
+    #[serde(default)]
+    pub file_size: Option<u64>,
     pub duration_seconds: Option<f64>,
 }
 

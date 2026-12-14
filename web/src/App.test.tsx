@@ -3,7 +3,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { App } from "./App";
-import type { Bridge, Preview, Snapshot } from "./bridge";
+import type { Bridge, Preview, Snapshot, Task } from "./bridge";
 
 // DOM 环境建立后再加载 renderer，避免其输入事件能力检测发生在 Node 环境。
 const { createRoot } = await import("react-dom/client");
@@ -240,5 +240,101 @@ describe("媒体下载流程", () => {
 		expect(container.querySelector('[role="status"]')?.textContent).toContain(
 			"重新粘贴链接",
 		);
+	});
+
+	test("完成项使用真实成品大小，旧历史未知时不拿接收量代替", async () => {
+		const completed: Task = {
+			id: "completed-one",
+			title: "已完成的 HLS",
+			phase: "completed",
+			bytesReceived: 19_456,
+			totalBytes: null,
+			fileSize: 18_613,
+			progress: 1,
+			error: null,
+			createdAt: "2026-12-14T02:00:00Z",
+			fileName: "video.mp4",
+			durationSeconds: 2,
+		};
+		const legacy = {
+			...completed,
+			id: "legacy-one",
+			title: "旧记录",
+			bytesReceived: 1024,
+		};
+		delete legacy.fileSize;
+		await render(
+			fake({
+				snapshot: async () => ({
+					...snapshot,
+					tasks: [
+						completed,
+						legacy,
+						{
+							...completed,
+							id: "unknown-one",
+							title: "文件已移走",
+							bytesReceived: 2048,
+							fileSize: null,
+						},
+					],
+				}),
+			}),
+		);
+		await act(async () => button("历史记录").click());
+		const rows = container.querySelectorAll(".history-body .task-row");
+		expect(rows[0].querySelector(".task-meta")?.textContent).toContain(
+			"18.2 KB",
+		);
+		expect(rows[0].querySelector(".task-meta")?.textContent).not.toContain(
+			"19 KB",
+		);
+		expect(rows[1].querySelector(".task-meta")?.textContent).not.toContain(
+			"1 KB",
+		);
+		expect(rows[2].querySelector(".task-meta")?.textContent).not.toContain(
+			"2 KB",
+		);
+	});
+
+	test("活动与失败任务继续显示网络接收量，不使用成品字段", async () => {
+		const active: Task = {
+			id: "downloading-one",
+			title: "下载中的媒体",
+			phase: "downloading",
+			bytesReceived: 4096,
+			totalBytes: 8192,
+			fileSize: 18_613,
+			progress: 0.5,
+			error: null,
+			createdAt: "2026-12-14T02:00:00Z",
+			fileName: null,
+			durationSeconds: null,
+		};
+		await render(
+			fake({
+				snapshot: async () => ({
+					...snapshot,
+					tasks: [
+						active,
+						{
+							...active,
+							id: "failed-one",
+							title: "失败的媒体",
+							phase: "failed",
+						},
+					],
+				}),
+			}),
+		);
+		expect(
+			container.querySelector(".tasks-section .task-meta")?.textContent,
+		).toContain("4 KB / 8 KB");
+		await act(async () => button("历史记录").click());
+		const metadata = container.querySelector(
+			".history-body .task-meta",
+		)?.textContent;
+		expect(metadata).toContain("4 KB / 8 KB");
+		expect(metadata).not.toContain("18.2 KB");
 	});
 });
