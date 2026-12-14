@@ -1,15 +1,10 @@
 import {
-	ArrowDownToLine,
 	Check,
 	ChevronDown,
 	Clock3,
-	ExternalLink,
 	FileVideo2,
 	Folder,
-	History,
 	LoaderCircle,
-	RefreshCw,
-	RotateCw,
 	X,
 } from "lucide-react";
 import {
@@ -336,12 +331,6 @@ export function App({
 
 				{preview && (
 					<div className="preview" aria-label="解析结果">
-						<FileVideo2
-							size={24}
-							strokeWidth={1.5}
-							aria-hidden="true"
-							className="preview-icon"
-						/>
 						<div className="preview-content">
 							<p className="preview-title">{preview.title}</p>
 							{(previewDuration || singleVariantLabel) && (
@@ -376,10 +365,8 @@ export function App({
 							disabled={starting || !toolsReady}
 							onClick={() => void start()}
 						>
-							{starting ? (
+							{starting && (
 								<LoaderCircle size={16} aria-hidden="true" className="spin" />
-							) : (
-								<ArrowDownToLine size={16} aria-hidden="true" />
 							)}
 							{starting ? "正在加入" : "开始下载"}
 						</button>
@@ -416,7 +403,6 @@ export function App({
 								setHistoryOpen(true);
 							}}
 						>
-							<History size={15} aria-hidden="true" />
 							历史记录
 							{historyTasks.length > 0 && (
 								<span className="count">{historyTasks.length}</span>
@@ -427,7 +413,6 @@ export function App({
 							ref={updateButton}
 							onClick={() => setUpdateOpen(true)}
 						>
-							<RefreshCw size={14} aria-hidden="true" />
 							版本更新
 						</button>
 					</div>
@@ -569,7 +554,6 @@ function TaskRow({
 							onClick={() => onAction("openFile")}
 							aria-label={`打开 ${task.title}`}
 						>
-							<ExternalLink size={14} aria-hidden="true" />
 							打开
 						</button>
 						<button
@@ -596,7 +580,6 @@ function TaskRow({
 						disabled={retryDisabled}
 						aria-label={`重新下载 ${task.title}`}
 					>
-						<RotateCw size={14} aria-hidden="true" />
 						重新下载
 					</button>
 				)}

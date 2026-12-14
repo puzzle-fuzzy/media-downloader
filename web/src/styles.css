@@ -273,10 +273,6 @@ input::placeholder {
 	padding: 18px 0 0;
 	border-top: 1px solid var(--line);
 }
-.preview-icon {
-	flex-shrink: 0;
-	color: var(--muted);
-}
 .preview-content {
 	min-width: 0;
 	flex: 1;
@@ -425,8 +421,8 @@ select {
 	min-height: 30px;
 }
 .icon-button {
-	width: 31px;
-	height: 31px;
+	width: 36px;
+	height: 36px;
 	color: var(--muted);
 	border: 0;
 	background: transparent;
@@ -519,10 +515,7 @@ select {
 		flex-wrap: wrap;
 	}
 	.preview-content {
-		flex-basis: calc(100% - 40px);
-	}
-	.preview > .button {
-		margin-left: 38px;
+		flex-basis: 100%;
 	}
 	.task-row {
 		flex-wrap: wrap;

@@ -86,7 +86,6 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
   .shell { width: calc(100% - 40px); }
   .page-header { height: 76px; gap: 18px; }
   .brand { font-size: 15px; gap: 8px; }
-  .brand svg { width: 20px; }
   nav { gap: 17px; font-size: 12px; }
   .intro { padding: 38px 0 29px; }
   h1 { font-size: 31px; }
