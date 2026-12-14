@@ -65,7 +65,7 @@ impl Fixture {
                             } else { b"<html>guest initialization required</html>".to_vec() }
                         },
                         "/ttwid/union/register/" => { extra="Set-Cookie: ttwid=fixture-guest; Secure; HttpOnly\r\n".into(); b"{}".to_vec() },
-                        "/sample.mp4" => media.combined.clone(),
+                        "/sample.mp4" | "/partial.mp4" => media.combined.clone(),
                         "/video.mp4" => media.video.clone(),
                         "/audio.mp4" => media.audio.clone(),
                         _ => { status="404 Not Found"; Vec::new() },
@@ -75,6 +75,10 @@ impl Fixture {
                         body.len()
                     );
                     if stream.write_all(header.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    if path == "/partial.mp4" {
+                        let _ = stream.write_all(&body[..128]).await;
                         return;
                     }
                     if slow && path.ends_with(".mp4") {
@@ -280,4 +284,48 @@ async fn audio_download_cannot_exceed_the_remaining_media_budget() {
         .await;
     assert_eq!(result, Err(DownloadError::Limit));
     assert!(!temp.path().join("audio").exists());
+}
+
+#[tokio::test]
+async fn media_fallback_restarts_cleanly_after_a_partial_transfer() {
+    let temp = TempDir::new().unwrap();
+    let media = sample(temp.path());
+    let expected_bytes = media.combined.len() as u64;
+    let fixture = Fixture::new(media, false).await;
+    let engine = Engine::open_inner(
+        temp.path().join("data"),
+        temp.path().join("output"),
+        Network::platform_test(&fixture.origin),
+    )
+    .await
+    .unwrap();
+    let view = VariantView {
+        id: "test".into(),
+        label: "测试".into(),
+        width: None,
+        height: None,
+        bandwidth: None,
+    };
+    let media = Media {
+        video: Url::parse("https://media.example.test/partial.mp4").unwrap(),
+        video_backups: vec![Url::parse("https://media.example.test/sample.mp4").unwrap()],
+        audio: None,
+        headers: HeaderMap::new(),
+    };
+    let preview = engine
+        .prepare(
+            "合成备用线路".into(),
+            Some(2.0),
+            vec![view],
+            HashMap::from([("test".into(), Source::Video(Box::new(media)))]),
+        )
+        .unwrap();
+    let id = engine.start(&preview.id, "test").await.unwrap();
+    let task = finished(&engine, &id).await;
+    assert_eq!(task.phase, Phase::Completed, "{:?}", task.error);
+    assert_eq!(task.bytes_received, expected_bytes);
+    let requests = fixture.requests.lock().unwrap().clone();
+    assert!(requests.iter().any(|r| r.starts_with("GET /partial.mp4 ")));
+    assert!(requests.iter().any(|r| r.starts_with("GET /sample.mp4 ")));
+    engine.shutdown().await;
 }

@@ -129,13 +129,58 @@ fn address(video: &Value) -> Option<&Value> {
     video.get("play_addr").or_else(|| video.get("playAddr"))
 }
 
-fn track_url(addr: &Value) -> Result<Url> {
-    addr["url_list"]
+fn track_urls(addr: &Value) -> Result<(Url, Vec<Url>)> {
+    let mut candidates = addr["url_list"]
         .as_array()
         .or_else(|| addr["urlList"].as_array())
-        .and_then(|a| a.iter().find_map(Value::as_str))
-        .ok_or(DownloadError::Unsupported)
-        .and_then(media_url)
+        .ok_or(DownloadError::Unsupported)?
+        .iter()
+        .filter_map(Value::as_str);
+    let video = media_url(candidates.next().ok_or(DownloadError::Unsupported)?)?;
+    let mut backups = Vec::new();
+    for value in candidates.take(7) {
+        if let Ok(url) = media_url(value)
+            && url != video
+            && !backups.contains(&url)
+        {
+            backups.push(url);
+        }
+    }
+    if backups.len() < 7
+        && let Some(url) = alternate_line(&video)
+        && !backups.contains(&url)
+    {
+        backups.push(url);
+    }
+    Ok((video, backups))
+}
+
+/// 仅为已知、未签名的带水印播放接口选择备用线路；不改 CDN 主机或受签名保护的查询。
+fn alternate_line(url: &Url) -> Option<Url> {
+    if url.scheme() != "https"
+        || url.host_str() != Some("aweme.snssdk.com")
+        || url.port_or_known_default() != Some(443)
+        || url.path() != "/aweme/v1/playwm/"
+    {
+        return None;
+    }
+    let pairs: Vec<_> = url.query_pairs().collect();
+    if !pairs
+        .iter()
+        .all(|(k, _)| matches!(k.as_ref(), "line" | "logo_name" | "ratio" | "video_id"))
+        || pairs.iter().filter(|(k, _)| k == "line").count() != 1
+        || !pairs.iter().any(|(k, v)| k == "line" && v == "0")
+        || pairs.iter().filter(|(k, _)| k == "video_id").count() != 1
+    {
+        return None;
+    }
+    let mut backup = url.clone();
+    backup.query_pairs_mut().clear().extend_pairs(
+        pairs
+            .iter()
+            .map(|(k, v)| (k.as_ref(), if k == "line" { "1" } else { v.as_ref() })),
+    );
+    Some(backup)
 }
 
 fn parse_item(item: &Value, headers: HeaderMap) -> Result<Resolved> {
@@ -159,7 +204,7 @@ fn parse_item(item: &Value, headers: HeaderMap) -> Result<Resolved> {
             if rate["is_h265"].as_u64() == Some(1) || rate["is_h265"].as_bool() == Some(true) {
                 continue;
             }
-            if let Ok(url) = track_url(addr) {
+            if let Ok((url, backups)) = track_urls(addr) {
                 let height = addr["height"].as_u64();
                 variants.push(Variant {
                     view: VariantView {
@@ -173,6 +218,7 @@ fn parse_item(item: &Value, headers: HeaderMap) -> Result<Resolved> {
                     },
                     media: Media {
                         video: url,
+                        video_backups: backups,
                         audio: None,
                         headers: headers.clone(),
                     },
@@ -182,6 +228,7 @@ fn parse_item(item: &Value, headers: HeaderMap) -> Result<Resolved> {
     }
     if variants.is_empty() {
         let addr = address(video).ok_or(DownloadError::Unsupported)?;
+        let (url, backups) = track_urls(addr)?;
         let height = video["height"].as_u64();
         variants.push(Variant {
             view: VariantView {
@@ -192,7 +239,8 @@ fn parse_item(item: &Value, headers: HeaderMap) -> Result<Resolved> {
                 bandwidth: None,
             },
             media: Media {
-                video: track_url(addr)?,
+                video: url,
+                video_backups: backups,
                 audio: None,
                 headers,
             },
@@ -210,6 +258,37 @@ fn parse_item(item: &Value, headers: HeaderMap) -> Result<Resolved> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_fallback_keeps_watermarks_and_never_rewrites_signed_queries() {
+        let primary = "https://aweme.snssdk.com/aweme/v1/playwm/?video_id=fixture&ratio=720p&line=0&logo_name=douyin";
+        let (video, backups) = track_urls(&serde_json::json!({"url_list":[primary]})).unwrap();
+        assert_eq!(video.as_str(), primary);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].path(), "/aweme/v1/playwm/");
+        assert!(
+            backups[0]
+                .query_pairs()
+                .any(|(k, v)| k == "line" && v == "1")
+        );
+        assert!(
+            backups[0]
+                .query_pairs()
+                .any(|(k, v)| k == "logo_name" && v == "douyin")
+        );
+        assert!(
+            alternate_line(&Url::parse(&format!("{primary}&sign=fixture-secret")).unwrap())
+                .is_none()
+        );
+        assert!(
+            alternate_line(
+                &Url::parse(&primary.replace("aweme.snssdk.com", "example.test")).unwrap()
+            )
+            .is_none()
+        );
+        let (_, backups) = track_urls(&serde_json::json!({"url_list":["https://media.example.test/a.mp4", "https://media.example.test/b.mp4"]})).unwrap();
+        assert_eq!(backups[0].path(), "/b.mp4");
+    }
 
     #[test]
     fn accepts_video_share_and_modal_links_but_not_profiles_notes_or_live() {

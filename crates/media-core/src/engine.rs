@@ -326,6 +326,7 @@ impl Engine {
                     "original".into(),
                     Source::Video(Box::new(Media {
                         video: url.clone(),
+                        video_backups: Vec::new(),
                         audio: None,
                         headers: HeaderMap::new(),
                     })),
@@ -629,10 +630,38 @@ impl Engine {
                             .map(|t| (bytes as f64 / t as f64).min(1.0));
                     });
                 };
-                self.inner
-                    .network
-                    .download(&media.video, &media.headers, None, &path, cancel, &report)
-                    .await?;
+                let mut candidates = std::iter::once(media.video.clone())
+                    .chain(media.video_backups.clone())
+                    .peekable();
+                while let Some(url) = candidates.next() {
+                    match self
+                        .inner
+                        .network
+                        .download(&url, &media.headers, None, &path, cancel, &report)
+                        .await
+                    {
+                        Ok(_) => break,
+                        Err(DownloadError::Network | DownloadError::SourceUnavailable)
+                            if candidates.peek().is_some() =>
+                        {
+                            if cancel.is_cancelled() {
+                                return Err(DownloadError::Cancelled);
+                            }
+                            match tokio::fs::remove_file(&path).await {
+                                Ok(()) => {}
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(_) => return Err(DownloadError::Storage),
+                            }
+                            received.store(0, Ordering::Relaxed);
+                            self.update(id, false, |r| {
+                                r.task.bytes_received = 0;
+                                r.task.total_bytes = None;
+                                r.task.progress = None;
+                            })?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
                 let audio = if let Some(url) = &media.audio {
                     let audio = staging.join("audio.mp4");
                     self.inner

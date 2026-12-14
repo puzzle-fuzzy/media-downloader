@@ -13,6 +13,7 @@ use crate::{DownloadError, Result, VariantView};
 #[derive(Clone)]
 pub(crate) struct Media {
     pub video: Url,
+    pub video_backups: Vec<Url>,
     pub audio: Option<Url>,
     pub headers: HeaderMap,
 }

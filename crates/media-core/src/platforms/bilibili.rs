@@ -150,6 +150,7 @@ pub(super) fn parse_play(play: &Value, headers: HeaderMap) -> Result<Resolved> {
                 },
                 media: Media {
                     video: track_url(video)?,
+                    video_backups: Vec::new(),
                     audio: Some(audio.clone()),
                     headers: headers.clone(),
                 },
@@ -177,6 +178,7 @@ pub(super) fn parse_play(play: &Value, headers: HeaderMap) -> Result<Resolved> {
             },
             media: Media {
                 video: url,
+                video_backups: Vec::new(),
                 audio: None,
                 headers,
             },
