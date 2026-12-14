@@ -34,6 +34,6 @@
 
 手动复查时，先通过 `MEDIA_DOWNLOADER_PROBE_SOURCE` 提供一个允许访问的公开页面链接，再运行 `cargo run -p media-core --example platform_probe --locked`。默认只解析；显式设置 `MEDIA_DOWNLOADER_PROBE_DOWNLOAD=1` 才下载并校验，最长等待三分钟，历史和成品随临时目录清理。程序只打印版本数量、时长、字节数和脱敏错误，不打印来源或签名媒体地址。
 
-完整自动化与桌面结果记录在 [validation.md](validation.md)。新平台源码还需在 macOS 重新构建并验收，Windows 安装、签名与旧版升级也需单独完成。
+PR 作者的 Windows 自动化、限定公网样本、开发界面和 NSIS 本地安装升级记录在 [validation.md](validation.md)。主分支融合后的 macOS 独立检查、隔离包与成品回归见 [pr-1-review.md](pr-1-review.md)；本次 Mac 未复验平台公网媒体。正式 Windows 在线升级、可信系统签名与干净系统首装仍需单独验收。
 
 接口及页面结构参考：[yt-dlp B 站提取器](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/bilibili.py)、[抖音移动分享页问题与实现记录](https://github.com/OpenSelena/libreget/commit/5d65954fd700051f86006c0fff667fdd7a24ee41)。本项目独立实现解析与网络边界，不引入这些项目的运行服务。
