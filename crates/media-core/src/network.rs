@@ -6,7 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reqwest::header::{HeaderMap, LOCATION, RANGE};
+use reqwest::header::{
+    ACCEPT_ENCODING, COOKIE, HeaderMap, HeaderValue, LOCATION, RANGE, USER_AGENT,
+};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -333,17 +335,21 @@ impl Network {
             } else {
                 client.get(target.clone())
             };
-            request = request.header("accept-encoding", "identity").header("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36");
-            for (name, value) in headers {
-                // 匿名 Cookie 只交给抖音本身，绝不跟着重定向发给 CDN 或任意其他站点。
-                if name == "cookie"
-                    && !(url.scheme() == "https"
-                        && matches!(url.host_str(), Some("www.douyin.com" | "www.iesdouyin.com")))
-                {
-                    continue;
-                }
-                request = request.header(name, value);
+            // RequestBuilder::header 会追加同名字段；先归一化再一次设置，避免
+            // 移动来源同时携带桌面和移动 UA，并保持下载只接受 identity 编码。
+            let mut request_headers = headers.clone();
+            let user_agent = request_headers.get(USER_AGENT).cloned().unwrap_or_else(|| {
+                HeaderValue::from_static("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36")
+            });
+            request_headers.insert(USER_AGENT, user_agent);
+            request_headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+            // 匿名 Cookie 只交给抖音本身，绝不跟着重定向发给 CDN 或任意其他站点。
+            if !(url.scheme() == "https"
+                && matches!(url.host_str(), Some("www.douyin.com" | "www.iesdouyin.com")))
+            {
+                request_headers.remove(COOKIE);
             }
+            request = request.headers(request_headers);
             if let Some((offset, length)) = range {
                 request = request.header(
                     RANGE,
@@ -523,6 +529,70 @@ impl Network {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn wire_requests_have_one_effective_user_agent_and_identity_encoding() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        for user_agent in [None, Some("fixture-iPhone-UA")] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let capture = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let length = stream.read(&mut buffer).await.unwrap();
+                    assert!(length > 0 && request.len() + length <= 16_384);
+                    request.extend_from_slice(&buffer[..length]);
+                }
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                String::from_utf8(request).unwrap()
+            });
+            let network = Network::platform_test(&origin);
+            let mut headers = HeaderMap::new();
+            headers.append(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+            headers.append(ACCEPT_ENCODING, HeaderValue::from_static("br"));
+            if let Some(value) = user_agent {
+                headers.insert(USER_AGENT, HeaderValue::from_static(value));
+                headers.append(USER_AGENT, HeaderValue::from_static("ignored-duplicate-UA"));
+            }
+            network
+                .fetch(
+                    &Url::parse("https://www.iesdouyin.com/share/video/12345/").unwrap(),
+                    &headers,
+                    None,
+                    None,
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let request = tokio::time::timeout(Duration::from_secs(5), capture)
+                .await
+                .unwrap()
+                .unwrap();
+            let values = |name: &str| {
+                request
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value.trim().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            let agents = values("user-agent");
+            assert_eq!(agents.len(), 1, "{request}");
+            if let Some(value) = user_agent {
+                assert_eq!(agents[0], value);
+            } else {
+                assert!(agents[0].contains("Windows NT 10.0"));
+            }
+            assert_eq!(values("accept-encoding"), vec!["identity"]);
+        }
+    }
+
     #[test]
     fn mixed_fake_ip_requires_real_resolution_but_private_or_mixed_public_does_not() {
         let mixed = vec![
