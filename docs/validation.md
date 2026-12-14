@@ -2,6 +2,21 @@
 
 首次验证：2026-12-13；更新验证：2026-12-14，Asia/Shanghai。此记录区分已执行检查和后续交付范围。
 
+## 2026-12-14 抖音与 B 站适配（Windows）
+
+本轮从最新主分支建立独立工作树，未发布安装包、未修改生产更新源。平台范围与手动检查命令见 [platform-sources.md](platform-sources.md)。
+
+- `bun run typecheck`、`bun run test:web`（18 项、93 个断言）、`bun run test:distribution`（6 项、43 个断言）及 `bun run build:web` 通过；同步主分支最新图标调整后，相关前端检查重新通过。
+- `cargo fmt --all --check` 与 `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 通过。
+- `cargo test --workspace --all-features --locked` 通过：32 项核心单元测试（含平台解析与合成平台完整媒体流程）、5 项原有真实媒体集成测试、8 项桌面更新测试、2 项发布验证器测试，共 47 项。`crash_worker` 仍为父进程专用入口，由恢复测试实际执行。
+- 合成平台验收包含真实视频轨、独立 AAC 音轨和完整 MP4，验证短链接、分 P 查询、下载合并、匿名 Cookie 不进入 CDN/历史、拒绝私网重定向、取消与剩余媒体容量。修复原集成测试扫描 Windows 强制锁文件的问题：先释放引擎实例再扫描历史目录，没有放宽应用的实例锁。
+- 在正常非 fixture 引擎中，抖音和 B 站各一个公开样本通过真实公网解析、下载、合并、成品校验；来源与签名媒体地址没有打印，临时历史与成品清理。
+- Windows Tauri 开发版真实编译、启动，通过原生输入框分别解析 B 站页面和抖音分享文案，显示真实标题、时长、画质与开始下载入口；实际点击两者的下载按钮，两任务均完成并生成本地成品、进入历史。验收使用隔离数据/保存目录，不改原应用目录。
+
+完整 `bun run verify` 未通过，停在既有发行测试的两个 Windows 兼容性限制：`credentials.test.ts` 的 POSIX 0700/0600 权限前提不成立，`prepare.test.ts` 直接启动 `node_modules/.bin/tauri.cmd` 返回 ENOENT。其后的分发、构建、格式、Clippy 与 Rust 全工作区测试已分别执行并通过；不能将这些分项结果称为完整 verify 通过。本轮未改动发行凭据保护或签名脚本。
+
+以上是 Windows 自动化、开发版原生操作与限定公网样本的结果，不代表 Windows 安装包/升级、macOS 新版打包/安装/升级或全部平台来源已验收。
+
 ## 自动化
 
 公开预览版发布时，`bun run verify` 通过以下完整检查；其后界面调整的定向验证单列于下文：

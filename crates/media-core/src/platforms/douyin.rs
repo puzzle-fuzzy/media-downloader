@@ -1,0 +1,217 @@
+use reqwest::header::{COOKIE, SET_COOKIE, USER_AGENT};
+
+use super::*;
+
+const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1";
+
+fn video_id(url: &Url) -> Result<String> {
+    let path: Vec<_> = url.path().trim_matches('/').split('/').collect();
+    let id = match path.as_slice() {
+        ["video", id] | ["share", "video", id] => Some((*id).to_owned()),
+        [""] | ["user", _] => url
+            .query_pairs()
+            .find(|(key, _)| key == "modal_id")
+            .map(|(_, value)| value.into_owned()),
+        _ => None,
+    }
+    .ok_or(DownloadError::Unsupported)?;
+    if !(1..=24).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(DownloadError::InvalidSource);
+    }
+    Ok(id)
+}
+
+pub(super) async fn resolve(
+    url: &Url,
+    network: &Network,
+    cancel: &CancellationToken,
+) -> Result<Resolved> {
+    let id = video_id(url)?;
+    let mut headers = headers("https://www.douyin.com/");
+    headers.insert(USER_AGENT, HeaderValue::from_static(MOBILE_UA));
+    let share = media_url(&format!("https://www.iesdouyin.com/share/video/{id}/"))?;
+    let (_, body) = network
+        .bytes(&share, &headers, crate::MAX_METADATA, cancel)
+        .await?;
+    let html = std::str::from_utf8(&body).map_err(|_| DownloadError::InvalidMedia)?;
+    match parse_page(html, &id, headers.clone()) {
+        Ok(value) => return Ok(value),
+        Err(DownloadError::PlatformRestricted) => {}
+        Err(error) => return Err(error),
+    }
+    // 有些公开分享页需要匿名访客标识。只在内存里使用站点下发的 ttwid，不读浏览器登录信息。
+    let registration = media_url("https://ttwid.bytedance.com/ttwid/union/register/")?;
+    let (_, response) = network.fetch(&registration, &HeaderMap::new(), None,
+        Some(r#"{"region":"cn","aid":1768,"needFid":false,"service":"www.ixigua.com","migrate_info":{"ticket":"","source":"node"},"cbUrlProtocol":"https","union":true}"#), cancel).await?;
+    let cookie = response
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| v.split(';').next())
+        .find(|v| v.starts_with("ttwid=") && v.len() > 6 && v.len() <= 4096)
+        .ok_or(DownloadError::PlatformRestricted)?;
+    headers.insert(
+        COOKIE,
+        HeaderValue::from_str(cookie).map_err(|_| DownloadError::PlatformRestricted)?,
+    );
+    let (_, body) = network
+        .bytes(&share, &headers, crate::MAX_METADATA, cancel)
+        .await?;
+    // CDN 只需要 Referer/UA，匿名访客 Cookie 不进入 Prepared 或媒体请求。
+    headers.remove(COOKIE);
+    parse_page(
+        std::str::from_utf8(&body).map_err(|_| DownloadError::InvalidMedia)?,
+        &id,
+        headers,
+    )
+}
+
+pub(super) fn parse_page(html: &str, id: &str, headers: HeaderMap) -> Result<Resolved> {
+    let data = assigned_json(html, "window._ROUTER_DATA")
+        .or_else(|| assigned_json(html, "_ROUTER_DATA"))
+        .or_else(|| {
+            let script = html
+                .split_once("id=\"RENDER_DATA\"")?
+                .1
+                .split_once('>')?
+                .1
+                .split_once("</script>")?
+                .0;
+            serde_json::from_str(
+                &percent_encoding::percent_decode_str(script)
+                    .decode_utf8()
+                    .ok()?,
+            )
+            .ok()
+        })
+        .ok_or(DownloadError::PlatformRestricted)?;
+    let item = find_item(&data, id, 0).ok_or(DownloadError::PlatformRestricted)?;
+    parse_item(item, headers)
+}
+
+fn find_item<'a>(data: &'a Value, id: &str, depth: usize) -> Option<&'a Value> {
+    if depth > 16 {
+        return None;
+    }
+    if data["aweme_id"]
+        .as_str()
+        .or_else(|| data["awemeId"].as_str())
+        == Some(id)
+        && data.get("video").is_some()
+    {
+        return Some(data);
+    }
+    match data {
+        Value::Object(map) => map.values().find_map(|v| find_item(v, id, depth + 1)),
+        Value::Array(items) => items.iter().find_map(|v| find_item(v, id, depth + 1)),
+        _ => None,
+    }
+}
+
+fn address(video: &Value) -> Option<&Value> {
+    video.get("play_addr").or_else(|| video.get("playAddr"))
+}
+
+fn track_url(addr: &Value) -> Result<Url> {
+    addr["url_list"]
+        .as_array()
+        .or_else(|| addr["urlList"].as_array())
+        .and_then(|a| a.iter().find_map(Value::as_str))
+        .ok_or(DownloadError::Unsupported)
+        .and_then(media_url)
+}
+
+fn parse_item(item: &Value, headers: HeaderMap) -> Result<Resolved> {
+    if item
+        .get("images")
+        .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        return Err(DownloadError::Unsupported);
+    }
+    let video = &item["video"];
+    if video["is_drm"].as_bool() == Some(true) || video["is_drm"].as_u64() == Some(1) {
+        return Err(DownloadError::Unsupported);
+    }
+    let mut variants = Vec::new();
+    if let Some(rates) = video["bit_rate"]
+        .as_array()
+        .or_else(|| video["bitRateList"].as_array())
+    {
+        for rate in rates.iter().take(32) {
+            let Some(addr) = address(rate) else { continue };
+            if rate["is_h265"].as_u64() == Some(1) || rate["is_h265"].as_bool() == Some(true) {
+                continue;
+            }
+            if let Ok(url) = track_url(addr) {
+                let height = addr["height"].as_u64();
+                variants.push(Variant {
+                    view: VariantView {
+                        id: format!("d{}", variants.len()),
+                        label: height.map_or_else(|| "可用版本".into(), |h| format!("{h}p")),
+                        width: addr["width"].as_u64(),
+                        height,
+                        bandwidth: rate["bit_rate"]
+                            .as_u64()
+                            .or_else(|| rate["bitRate"].as_u64()),
+                    },
+                    media: Media {
+                        video: url,
+                        audio: None,
+                        headers: headers.clone(),
+                    },
+                });
+            }
+        }
+    }
+    if variants.is_empty() {
+        let addr = address(video).ok_or(DownloadError::Unsupported)?;
+        let height = video["height"].as_u64();
+        variants.push(Variant {
+            view: VariantView {
+                id: "d0".into(),
+                label: height.map_or_else(|| "原始版本".into(), |h| format!("{h}p")),
+                width: video["width"].as_u64(),
+                height,
+                bandwidth: None,
+            },
+            media: Media {
+                video: track_url(addr)?,
+                audio: None,
+                headers,
+            },
+        });
+    }
+    variants.sort_by_key(|v| std::cmp::Reverse((v.view.height, v.view.bandwidth)));
+    Ok(Resolved {
+        title: title(item["desc"].as_str(), "抖音视频"),
+        duration: duration(&video["duration"], 1000.0)
+            .or_else(|| duration(&item["duration"], 1000.0)),
+        variants,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_video_share_and_modal_links_but_not_profiles_notes_or_live() {
+        for input in [
+            "https://www.douyin.com/video/12345",
+            "https://www.iesdouyin.com/share/video/12345/",
+            "https://www.douyin.com/?modal_id=12345",
+            "https://www.douyin.com/user/test?modal_id=12345",
+        ] {
+            assert_eq!(video_id(&Url::parse(input).unwrap()).unwrap(), "12345");
+        }
+        for input in [
+            "https://www.douyin.com/user/test",
+            "https://www.douyin.com/note/12345",
+            "https://www.douyin.com/video/not-id",
+            "https://www.douyin.com/live/12345",
+        ] {
+            assert!(video_id(&Url::parse(input).unwrap()).is_err());
+        }
+    }
+}

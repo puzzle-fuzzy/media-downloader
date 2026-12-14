@@ -127,6 +127,7 @@ impl MediaTools {
         hls: bool,
         output: &Path,
         format: &str,
+        audio_format: Option<&str>,
     ) -> Result<Command> {
         let program = self
             .ffmpeg
@@ -166,16 +167,19 @@ impl MediaTools {
             .arg("-i")
             .arg(video.file_name().ok_or(DownloadError::Storage)?);
         if let Some(audio) = audio {
-            command
-                .args([
-                    "-protocol_whitelist",
-                    "file,crypto,pipe",
+            command.args(["-protocol_whitelist", "file,crypto,pipe"]);
+            if hls {
+                command.args([
                     "-allowed_extensions",
                     "ALL",
                     "-seg_format_options",
                     "format_whitelist=mpegts,mov,aac",
-                    "-i",
-                ])
+                ]);
+            } else {
+                command.args(["-f", audio_format.ok_or(DownloadError::InvalidMedia)?]);
+            }
+            command
+                .arg("-i")
                 .arg(audio.file_name().ok_or(DownloadError::Storage)?);
         }
         command.args(["-map", "0:v:0?"]);
@@ -216,7 +220,15 @@ impl MediaTools {
         progress: &(dyn Fn(f64) + Sync),
     ) -> Result<()> {
         let format = if hls { "hls" } else { container(video).await? };
-        let mut command = self.mux_command(video, audio, hls, output, format)?;
+        let audio_format = if !hls {
+            match audio {
+                Some(path) => Some(container(path).await?),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let mut command = self.mux_command(video, audio, hls, output, format, audio_format)?;
         let mut child = command
             .spawn()
             .map_err(|_| DownloadError::ToolsUnavailable)?;

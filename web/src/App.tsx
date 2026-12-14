@@ -278,7 +278,7 @@ export function App({
 								setError(null);
 								setNotice(null);
 							}}
-							placeholder="粘贴 MP4 或点播 M3U8 链接"
+							placeholder="粘贴抖音、B站、MP4 或点播 M3U8 链接"
 							spellCheck={false}
 							autoCapitalize="off"
 							autoComplete="off"

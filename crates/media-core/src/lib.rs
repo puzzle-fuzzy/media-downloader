@@ -5,6 +5,7 @@ mod engine;
 mod hls;
 mod media;
 mod network;
+mod platforms;
 mod space;
 
 pub use engine::Engine;
@@ -89,6 +90,10 @@ pub enum DownloadError {
     InvalidSource,
     #[error("来源暂不可用或链接已过期，请重新解析")]
     SourceUnavailable,
+    #[error(
+        "平台要求登录、访问权限或验证，当前仅支持免登录可访问的视频，请稍后重试或换一个公开链接"
+    )]
+    PlatformRestricted,
     #[error("网络连接失败，请检查网络后重试")]
     Network,
     #[error("暂不支持此媒体格式、直播或受保护内容")]

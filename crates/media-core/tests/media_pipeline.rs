@@ -312,6 +312,8 @@ async fn real_mp4_round_trip_preserves_existing_file_and_safe_history() {
     );
     assert_media(&second_path);
     engine.shutdown().await;
+    // Windows 的历史锁是强制文件锁；先释放实例，再检查目录内所有文件。
+    drop(engine);
     for entry in std::fs::read_dir(&data).unwrap() {
         let path = entry.unwrap().path();
         if path.is_file() {
@@ -322,7 +324,6 @@ async fn real_mp4_round_trip_preserves_existing_file_and_safe_history() {
             );
         }
     }
-    drop(engine);
     let restored = Engine::open_fixture(data, folder, &fixture.origin)
         .await
         .unwrap();

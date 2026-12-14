@@ -1,4 +1,7 @@
 //! 历史只保存结果；可重放的网络来源只在本进程内存中。
+#[cfg(test)]
+#[path = "platform_pipeline_tests.rs"]
+mod platform_pipeline_tests;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -16,14 +19,17 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::hls::{self, Track};
-use crate::network::{Network, source_url};
+use crate::network::Network;
+#[cfg(feature = "test-fixtures")]
+use crate::network::source_url;
+use crate::platforms::{self, Media};
 use crate::{
     DownloadError, MediaTools, Phase, Preview, Result, Snapshot, Task, VariantView, random_id,
 };
 
 #[derive(Clone)]
 enum Source {
-    Video(Url),
+    Video(Box<Media>),
     Hls(Box<hls::Variant>),
 }
 #[derive(Clone)]
@@ -214,8 +220,17 @@ impl Engine {
         if self.inner.stopping.load(Ordering::Acquire) {
             return Err(DownloadError::Cancelled);
         }
-        let input = source_url(source.trim())?;
+        let input = platforms::input_url(source)?;
         let cancel = self.inner.lifetime.child_token();
+        if let Some(resolved) = platforms::resolve(&input, &self.inner.network, &cancel).await? {
+            let variants = resolved.variants.iter().map(|v| v.view.clone()).collect();
+            let sources = resolved
+                .variants
+                .into_iter()
+                .map(|v| (v.view.id, Source::Video(Box::new(v.media))))
+                .collect();
+            return self.prepare(resolved.title, resolved.duration, variants, sources);
+        }
         let (url, mut response) = self
             .inner
             .network
@@ -307,17 +322,37 @@ impl Engine {
             };
             (
                 vec![variant],
-                HashMap::from([("original".into(), Source::Video(url.clone()))]),
+                HashMap::from([(
+                    "original".into(),
+                    Source::Video(Box::new(Media {
+                        video: url.clone(),
+                        audio: None,
+                        headers: HeaderMap::new(),
+                    })),
+                )]),
                 None,
             )
         };
+        self.prepare(title(&url), duration, variants, sources)
+    }
+
+    fn prepare(
+        &self,
+        title: String,
+        duration: Option<f64>,
+        variants: Vec<VariantView>,
+        sources: HashMap<String, Source>,
+    ) -> Result<Preview> {
         let view = Preview {
             id: random_id()?,
-            title: title(&url),
+            title,
             duration_seconds: duration,
             variants,
         };
         let mut state = self.state();
+        if self.inner.stopping.load(Ordering::Acquire) {
+            return Err(DownloadError::Cancelled);
+        }
         state
             .prepared
             .retain(|_, entry| entry.created.elapsed() < Duration::from_secs(600));
@@ -578,25 +613,50 @@ impl Engine {
         self.update(id, true, |r| r.task.phase = Phase::Downloading)?;
         let headers = HeaderMap::new();
         let (video, audio, duration, is_hls) = match source {
-            Source::Video(url) => {
+            Source::Video(media) => {
                 let path = staging.join("source.mp4");
                 let received = std::sync::atomic::AtomicU64::new(0);
+                let report = |delta, total: Option<u64>| {
+                    let bytes = received
+                        .fetch_add(delta, Ordering::Relaxed)
+                        .saturating_add(delta);
+                    let total = if media.audio.is_some() { None } else { total };
+                    let _ = self.update(id, false, |r| {
+                        r.task.bytes_received = bytes;
+                        r.task.total_bytes = total;
+                        r.task.progress = total
+                            .filter(|t| *t > 0)
+                            .map(|t| (bytes as f64 / t as f64).min(1.0));
+                    });
+                };
                 self.inner
                     .network
-                    .download(&url, &headers, None, &path, cancel, &|delta, total| {
-                        let bytes = received
-                            .fetch_add(delta, Ordering::Relaxed)
-                            .saturating_add(delta);
-                        let _ = self.update(id, false, |r| {
-                            r.task.bytes_received = bytes;
-                            r.task.total_bytes = total;
-                            r.task.progress = total
-                                .filter(|t| *t > 0)
-                                .map(|t| (bytes as f64 / t as f64).min(1.0));
-                        });
-                    })
+                    .download(&media.video, &media.headers, None, &path, cancel, &report)
                     .await?;
-                (path, None, None, false)
+                let audio = if let Some(url) = &media.audio {
+                    let audio = staging.join("audio.mp4");
+                    self.inner
+                        .network
+                        .download_with_limit(
+                            url,
+                            &media.headers,
+                            crate::MAX_BYTES.saturating_sub(received.load(Ordering::Relaxed)),
+                            &audio,
+                            cancel,
+                            &report,
+                        )
+                        .await?;
+                    Some(audio)
+                } else {
+                    None
+                };
+                let duration = self
+                    .snapshot()
+                    .tasks
+                    .into_iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.duration_seconds);
+                (path, audio, duration, false)
             }
             Source::Hls(variant) => {
                 let (video, audio, duration) = hls::materialize(
@@ -696,6 +756,10 @@ fn title(url: &Url) -> String {
     let stem = decoded
         .rsplit_once('.')
         .map_or(decoded.as_ref(), |(stem, _)| stem);
+    safe_file_stem(stem)
+}
+
+fn safe_file_stem(stem: &str) -> String {
     let value = stem
         .chars()
         .filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c))
@@ -749,6 +813,7 @@ fn title(url: &Url) -> String {
 }
 
 fn publish(temporary: &Path, output: &Path, title: &str) -> Result<PathBuf> {
+    let title = safe_file_stem(title);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -872,6 +937,20 @@ mod tests {
             title(&Url::parse("https://example.com/contact.mp4").unwrap()),
             "contact"
         );
+    }
+
+    #[test]
+    fn platform_titles_cannot_escape_the_output_folder_or_overflow_file_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let output = temp.path().join("output");
+        std::fs::write(&source, b"synthetic").unwrap();
+        std::fs::create_dir(&output).unwrap();
+        for name in ["../../unsafe\\title:part?", "CON", &"标题".repeat(200)] {
+            let result = publish(&source, &output, name).unwrap();
+            assert_eq!(result.parent(), Some(output.as_path()));
+            assert!(result.file_name().unwrap().to_string_lossy().len() < 180);
+        }
     }
 
     #[tokio::test]

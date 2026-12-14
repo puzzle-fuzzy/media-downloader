@@ -20,6 +20,8 @@ pub(crate) struct Network {
     resolved: DnsCache,
     #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) test_origin: Option<String>,
+    #[cfg(test)]
+    fixture_origin: Option<Url>,
 }
 
 pub(crate) fn source_url(value: &str) -> Result<Url> {
@@ -150,6 +152,46 @@ fn merge_dns(v4: Result<Vec<IpAddr>>, v6: Result<Vec<IpAddr>>) -> Result<Vec<IpA
 }
 
 impl Network {
+    /// 只存在于单元测试：把固定的合成平台/媒体域名路由到隔离回环服务器。
+    #[cfg(test)]
+    pub(crate) fn platform_test(origin: &str) -> Self {
+        let url = Url::parse(origin).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        Self {
+            test_origin: Some(origin.to_owned()),
+            fixture_origin: Some(url),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    fn test_transport(&self, url: &Url) -> Url {
+        let Some(origin) = &self.fixture_origin else {
+            return url.clone();
+        };
+        if url.scheme() != "https"
+            || url.port().is_some()
+            || !matches!(
+                url.host_str(),
+                Some(
+                    "api.bilibili.com"
+                        | "b23.tv"
+                        | "www.bilibili.com"
+                        | "v.douyin.com"
+                        | "www.iesdouyin.com"
+                        | "ttwid.bytedance.com"
+                        | "media.example.test"
+                )
+            )
+        {
+            return url.clone();
+        }
+        let mut target = origin.clone();
+        target.set_path(url.path());
+        target.set_query(url.query());
+        target
+    }
+
     #[cfg(feature = "test-fixtures")]
     pub(crate) fn test(origin: String) -> Self {
         Self {
@@ -278,20 +320,25 @@ impl Network {
         }
         let mut url = source_url(url.as_str())?;
         for hop in 0..=5 {
-            let client = tokio::select! { () = cancel.cancelled() => return Err(DownloadError::Cancelled), value = self.client(&url) => value? };
+            #[cfg(test)]
+            let target = self.test_transport(&url);
+            #[cfg(not(test))]
+            let target = url.clone();
+            let client = tokio::select! { () = cancel.cancelled() => return Err(DownloadError::Cancelled), value = self.client(&target) => value? };
             let mut request = if hop == 0 && post.is_some() {
                 client
-                    .post(url.clone())
+                    .post(target.clone())
                     .header("content-type", "application/json")
                     .body(post.unwrap_or_default().to_owned())
             } else {
-                client.get(url.clone())
+                client.get(target.clone())
             };
             request = request.header("accept-encoding", "identity").header("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36");
             for (name, value) in headers {
                 // 匿名 Cookie 只交给抖音本身，绝不跟着重定向发给 CDN 或任意其他站点。
                 if name == "cookie"
-                    && !(url.scheme() == "https" && url.host_str() == Some("www.douyin.com"))
+                    && !(url.scheme() == "https"
+                        && matches!(url.host_str(), Some("www.douyin.com" | "www.iesdouyin.com")))
                 {
                     continue;
                 }
@@ -389,10 +436,47 @@ impl Network {
         cancel: &CancellationToken,
         progress: &(dyn Fn(u64, Option<u64>) + Sync),
     ) -> Result<u64> {
+        self.download_inner(
+            url,
+            headers,
+            (range, crate::MAX_BYTES),
+            path,
+            cancel,
+            progress,
+        )
+        .await
+    }
+
+    pub(crate) async fn download_with_limit(
+        &self,
+        url: &Url,
+        headers: &HeaderMap,
+        maximum: u64,
+        path: &Path,
+        cancel: &CancellationToken,
+        progress: &(dyn Fn(u64, Option<u64>) + Sync),
+    ) -> Result<u64> {
+        self.download_inner(url, headers, (None, maximum), path, cancel, progress)
+            .await
+    }
+
+    async fn download_inner(
+        &self,
+        url: &Url,
+        headers: &HeaderMap,
+        limits: (Option<(u64, u64)>, u64),
+        path: &Path,
+        cancel: &CancellationToken,
+        progress: &(dyn Fn(u64, Option<u64>) + Sync),
+    ) -> Result<u64> {
+        let (range, maximum) = limits;
+        if maximum == 0 {
+            return Err(DownloadError::Limit);
+        }
         let (_, mut response) = self.fetch(url, headers, range, None, cancel).await?;
         let declared = response.content_length();
         let expected = range.map(|(_, length)| length).or(declared);
-        if expected.is_some_and(|size| size > crate::MAX_BYTES || size == 0) {
+        if expected.is_some_and(|size| size > maximum || size == 0) {
             return Err(DownloadError::Limit);
         }
         if range.is_some() && declared.is_some() && declared != expected {
@@ -415,7 +499,7 @@ impl Network {
             received = received
                 .checked_add(chunk.len() as u64)
                 .ok_or(DownloadError::Limit)?;
-            if received > crate::MAX_BYTES || expected.is_some_and(|size| received > size) {
+            if received > maximum || expected.is_some_and(|size| received > size) {
                 return Err(DownloadError::Limit);
             }
             // 写不进去多半是磁盘满了：那要说成空间不够，不是笼统的"存储失败"。
