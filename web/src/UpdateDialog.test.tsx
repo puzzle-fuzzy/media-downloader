@@ -99,6 +99,7 @@ describe("版本更新", () => {
 		expect(read).toHaveBeenCalledTimes(0);
 		await act(async () => button("版本更新").click());
 		expect(read).toHaveBeenCalledTimes(1);
+		expect(container.querySelector('[role="status"]')?.textContent).toBe("");
 		await act(async () => button("关闭版本更新").click());
 		expect(
 			container.querySelector('[aria-labelledby="update-title"]'),
@@ -124,12 +125,47 @@ describe("版本更新", () => {
 		);
 		expect(container.textContent).toContain("当前版本");
 		expect(container.textContent).toContain("0.1.0");
-		expect(container.textContent).toContain("尚未配置生产更新");
-		expect(container.textContent).toContain("缺少生产更新签名公钥");
+		expect(container.querySelector('[role="status"]')?.textContent).toBe(
+			"缺少生产更新签名公钥，当前不能检查或安装更新。",
+		);
 		expect(container.textContent).not.toContain("当前已是最新版本");
 		expect(container.querySelector(".button.primary")).toBeNull();
 		expect(check).toHaveBeenCalledTimes(0);
 		expect(install).toHaveBeenCalledTimes(0);
+	});
+
+	test.each([
+		{
+			phase: "upToDate" as const,
+			message: "已是最新版本",
+			redundant: "当前已是最新版本",
+		},
+		{
+			phase: "downloading" as const,
+			message: "更新包已下载，正在验证签名",
+			redundant: "正在下载更新",
+		},
+	])("真实状态只呈现一次：$phase", async ({ phase, message, redundant }) => {
+		await renderDialog(
+			updater({ snapshot: async () => ({ ...idle, phase, message }) }),
+		);
+		expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
+		expect(container.textContent).not.toContain(redundant);
+		expect(container.textContent?.split(message).length).toBe(2);
+	});
+
+	test.each([
+		"隔离更新验收：更新包签名校验失败，未安装；本地下载仍可使用",
+		"更新服务返回未识别的错误，请重新启动应用后重试",
+	])("后端错误与恢复说明完整保留：%s", async (message) => {
+		await renderDialog(
+			updater({
+				snapshot: async () => ({ ...available, phase: "failed", message }),
+			}),
+		);
+		expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
+		expect(container.textContent).toContain("0.2.0");
+		expect(button("重新检查").disabled).toBe(false);
 	});
 
 	test("检查失败保留候选版本和纯文本说明，允许重新检查", async () => {
@@ -150,10 +186,65 @@ describe("版本更新", () => {
 		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
 			"连接失败",
 		);
+		expect(container.querySelector('[role="status"]')?.textContent).toBe(
+			"更新源暂时不可用。",
+		);
 		expect(container.textContent).toContain("0.2.0");
 		expect(container.textContent).toContain("改进下载恢复");
 		expect(button("重新检查").disabled).toBe(false);
 		expect(container.querySelectorAll(".button.primary").length).toBe(1);
+	});
+
+	test.each(["", "隔离更新验收："])(
+		"下载任务阻止更新时只告警一次，保留验收标记：%s",
+		async (prefix) => {
+			let state = structuredClone(available);
+			const reason = "请等待下载任务结束，或取消任务后再更新";
+			const install = mock(async () => {
+				// 与后端相同：保持可用版本，将拒绝原因写入快照并返回错误。
+				state = { ...state, message: `${prefix}${reason}` };
+				throw reason;
+			});
+			await renderDialog(
+				updater({ snapshot: async () => structuredClone(state), install }),
+			);
+			await act(async () => button("更新并重启").click());
+			expect(install).toHaveBeenCalledTimes(1);
+			expect(container.querySelectorAll('[role="alert"]').length).toBe(1);
+			expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+				`${prefix}${reason}`,
+			);
+			expect(container.textContent?.split(reason).length).toBe(2);
+			expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+			expect(container.textContent).toContain("0.2.0");
+			expect(button("更新并重启").disabled).toBe(false);
+			expect(button("重新检查").disabled).toBe(false);
+		},
+	);
+
+	test("操作和状态读取分别失败时保留两条不同错误", async () => {
+		let snapshotReads = 0;
+		await renderDialog(
+			updater({
+				snapshot: async () => {
+					if (snapshotReads++ === 0) return structuredClone(available);
+					throw "无法读取更新状态，请稍后重试";
+				},
+				install: async () => {
+					throw "更新命令连接中断，请重试";
+				},
+			}),
+		);
+		await act(async () => button("更新并重启").click());
+		expect(
+			Array.from(container.querySelectorAll('[role="alert"]')).map(
+				(element) => element.textContent,
+			),
+		).toEqual(["更新命令连接中断，请重试", "无法读取更新状态，请稍后重试"]);
+		expect(container.querySelector('[role="status"]')?.textContent).toBe(
+			"发现新版本",
+		);
+		expect(container.textContent).toContain("0.2.0");
 	});
 
 	test("未知下载总量只显示字节，忙碌时不能再次安装", async () => {

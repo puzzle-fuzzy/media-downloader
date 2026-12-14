@@ -15,9 +15,9 @@ const busyPhases: ReadonlySet<UpdatePhase> = new Set([
 	"restarting",
 ]);
 
-const statusText: Record<UpdatePhase, string> = {
-	unconfigured: "尚未配置生产更新",
-	idle: "可以检查新版本",
+const statusText: Record<UpdatePhase, string | null> = {
+	unconfigured: "生产更新签名或更新源尚未配置，当前无法检查或安装更新。",
+	idle: null,
 	checking: "正在检查更新",
 	upToDate: "当前已是最新版本",
 	available: "发现新版本",
@@ -118,7 +118,20 @@ export function UpdateDialog({
 	};
 
 	const phase = snapshot?.phase;
-	const error = actionError ?? pollError;
+	// 后端消息包含真实子阶段、失败恢复和隔离验收标记，直接作为状态显示。
+	const status = snapshot?.message?.trim() || (phase ? statusText[phase] : null);
+	const errors = [
+		...new Set(
+			[actionError, pollError]
+				.filter((message): message is string => message !== null)
+				.map((message) =>
+					status === `隔离更新验收：${message}` ? status : message,
+				),
+		),
+	];
+	// 同一拒绝原因会同时来自命令返回和快照，只以告警呈现一次。
+	const visibleStatus = status && errors.includes(status) ? null : status;
+	const hasError = errors.length > 0;
 	const busy = Boolean(pending || (phase && busyPhases.has(phase)));
 	const downloading = phase === "downloading";
 	const total = snapshot?.totalBytes;
@@ -146,7 +159,7 @@ export function UpdateDialog({
 							? "正在准备更新"
 							: phase === "available"
 								? "更新并重启"
-								: phase === "failed" || error
+								: phase === "failed" || hasError
 									? "重新检查"
 									: "检查更新";
 
@@ -191,19 +204,11 @@ export function UpdateDialog({
 								)}
 							</dl>
 							<p className="update-status" role="status">
-								{busy && (
+								{busy && visibleStatus && (
 									<LoaderCircle size={16} aria-hidden="true" className="spin" />
 								)}
-								{statusText[snapshot.phase]}
+								{visibleStatus}
 							</p>
-							{snapshot.message && (
-								<p className="update-message">{snapshot.message}</p>
-							)}
-							{phase === "unconfigured" && !snapshot.message && (
-								<p className="update-message">
-									生产更新签名或更新源尚未配置，当前无法检查或安装更新。
-								</p>
-							)}
 							{downloading && (
 								<div className="update-download">
 									<p className="muted">
@@ -243,14 +248,14 @@ export function UpdateDialog({
 						</>
 					) : (
 						<p className="update-status" role="status">
-							{error ? "暂时无法读取更新状态" : "正在读取更新状态…"}
+							{hasError ? "暂时无法读取更新状态" : "正在读取更新状态…"}
 						</p>
 					)}
-					{error && (
-						<p className="message error" role="alert">
-							{error}
+					{errors.map((message) => (
+						<p className="message error" role="alert" key={message}>
+							{message}
 						</p>
-					)}
+					))}
 				</div>
 				{phase !== "unconfigured" && (
 					<footer className="update-footer">
@@ -264,7 +269,7 @@ export function UpdateDialog({
 						)}
 						<button
 							className="button primary"
-							disabled={busy || (!snapshot && !error)}
+							disabled={busy || (!snapshot && !hasError)}
 							onClick={() =>
 								void run(phase === "available" ? "install" : "check")
 							}

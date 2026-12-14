@@ -1,6 +1,7 @@
 import {
 	ArrowDownToLine,
 	Check,
+	ChevronDown,
 	Clock3,
 	ExternalLink,
 	FileVideo2,
@@ -26,6 +27,7 @@ import {
 	type Task,
 } from "./bridge";
 import {
+	bytes,
 	duration,
 	errorText,
 	isHistory,
@@ -156,7 +158,6 @@ export function App({
 			setPreview(null);
 			setVariantId("");
 			setSource("");
-			setNotice("已加入下载队列。");
 			await refresh();
 			sourceInput.current?.focus();
 		} catch (cause) {
@@ -235,6 +236,11 @@ export function App({
 	const activeTasks = tasks.filter((task) => !isHistory(task));
 	const historyTasks = tasks.filter(isHistory);
 	const toolsReady = snapshot?.tools.ffmpeg && snapshot.tools.ffprobe;
+	const previewDuration = preview ? duration(preview.durationSeconds) : null;
+	const singleVariantLabel =
+		preview?.variants.length === 1 && preview.variants[0].label !== "原始版本"
+			? preview.variants[0].label
+			: null;
 	const renderTask = (task: Task) => (
 		<TaskRow
 			key={task.id}
@@ -247,44 +253,12 @@ export function App({
 	);
 
 	return (
-		<main className="app-shell">
-			<header className="app-header">
-				<div className="app-title">
-					<ArrowDownToLine aria-hidden="true" size={21} strokeWidth={1.8} />
-					<h1>媒体下载</h1>
-				</div>
-				<div className="header-actions">
-					<button
-						className="button secondary"
-						ref={updateButton}
-						onClick={() => setUpdateOpen(true)}
-					>
-						<RefreshCw size={15} aria-hidden="true" />
-						版本更新
-					</button>
-					<button
-						className="button secondary"
-						ref={historyButton}
-						onClick={() => {
-							historyReturnFocus.current = "history";
-							setError(null);
-							setHistoryOpen(true);
-						}}
-					>
-						<History size={16} aria-hidden="true" />
-						历史记录
-						{historyTasks.length > 0 && (
-							<span className="count">{historyTasks.length}</span>
-						)}
-					</button>
-				</div>
-			</header>
-
+		<main className="app-shell" aria-label="媒体下载">
 			{loadError && (
-				<div className="message connection-error" role="alert">
+				<div className="message load-error" role="alert">
 					<p>{loadError}</p>
 					<button className="button secondary" onClick={() => void refresh()}>
-						重试连接
+						重试
 					</button>
 				</div>
 			)}
@@ -329,17 +303,22 @@ export function App({
 				</form>
 
 				<div className="folder-row">
-					<Folder size={15} aria-hidden="true" />
 					<span className="folder-caption">保存到</span>
-					<span className="folder-name" title={snapshot?.folderLabel}>
-						{snapshot?.folderLabel ?? (loading ? "正在读取…" : "尚未连接")}
-					</span>
 					<button
-						className="text-button"
+						className="folder-picker"
+						aria-label="更改保存文件夹"
+						aria-describedby="save-folder"
+						title={snapshot?.folderLabel}
 						disabled={!snapshot || folderPending || starting}
 						onClick={() => void chooseFolder()}
 					>
-						{folderPending ? "正在选择…" : "更改"}
+						<Folder size={15} aria-hidden="true" />
+						<span className="folder-name" id="save-folder">
+							{folderPending
+								? "正在选择…"
+								: (snapshot?.folderLabel ?? (loading ? "正在读取…" : "暂不可用"))}
+						</span>
+						<ChevronDown size={13} aria-hidden="true" />
 					</button>
 				</div>
 
@@ -365,10 +344,15 @@ export function App({
 						/>
 						<div className="preview-content">
 							<p className="preview-title">{preview.title}</p>
-							{duration(preview.durationSeconds) !== null && (
-								<p className="muted">
-									时长 {duration(preview.durationSeconds)}
-								</p>
+							{(previewDuration || singleVariantLabel) && (
+								<div className="preview-meta muted">
+									{previewDuration && (
+										<span aria-label={`时长 ${previewDuration}`}>
+											{previewDuration}
+										</span>
+									)}
+									{singleVariantLabel && <span>{singleVariantLabel}</span>}
+								</div>
 							)}
 							{preview.variants.length > 1 ? (
 								<label className="variant-field">
@@ -385,9 +369,7 @@ export function App({
 										))}
 									</select>
 								</label>
-							) : (
-								<p className="muted">{preview.variants[0].label}</p>
-							)}
+							) : null}
 						</div>
 						<button
 							className="button primary"
@@ -418,10 +400,37 @@ export function App({
 
 			<section className="tasks-section" aria-labelledby="tasks-title">
 				<div className="section-heading">
-					<h2 id="tasks-title">下载任务</h2>
-					{activeTasks.length > 0 && (
-						<span className="muted">{activeTasks.length} 项进行中</span>
-					)}
+					<div className="section-title">
+						<h2 id="tasks-title">进行中</h2>
+						{activeTasks.length > 0 && (
+							<span className="count">{activeTasks.length}</span>
+						)}
+					</div>
+					<div className="task-toolbar">
+						<button
+							className="toolbar-button"
+							ref={historyButton}
+							onClick={() => {
+								historyReturnFocus.current = "history";
+								setError(null);
+								setHistoryOpen(true);
+							}}
+						>
+							<History size={15} aria-hidden="true" />
+							历史记录
+							{historyTasks.length > 0 && (
+								<span className="count">{historyTasks.length}</span>
+							)}
+						</button>
+						<button
+							className="toolbar-button"
+							ref={updateButton}
+							onClick={() => setUpdateOpen(true)}
+						>
+							<RefreshCw size={14} aria-hidden="true" />
+							版本更新
+						</button>
+					</div>
 				</div>
 				{loading && !snapshot ? (
 					<p className="empty-state" role="status">
@@ -430,7 +439,7 @@ export function App({
 				) : activeTasks.length > 0 ? (
 					<ul className="task-list">{activeTasks.map(renderTask)}</ul>
 				) : (
-					<p className="empty-state">暂无进行中的下载</p>
+					<p className="empty-state">暂无下载任务</p>
 				)}
 			</section>
 
@@ -518,7 +527,13 @@ function TaskRow({
 				</p>
 				<div className="task-meta">
 					<span>{phaseLabel[task.phase]}</span>
-					{task.bytesReceived > 0 && <span>{received(task)}</span>}
+					{task.bytesReceived > 0 && (
+						<span>
+							{task.phase === "completed"
+								? bytes(task.bytesReceived)
+								: received(task)}
+						</span>
+					)}
 					{!active && Number.isFinite(when.getTime()) && (
 						<time dateTime={task.createdAt}>
 							{when.toLocaleString("zh-CN", {
