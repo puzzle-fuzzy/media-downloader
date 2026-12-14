@@ -20,6 +20,7 @@ export interface Task {
 	error: string | null;
 	createdAt: string;
 	fileName: string | null;
+	fileSize?: number | null;
 	durationSeconds: number | null;
 }
 

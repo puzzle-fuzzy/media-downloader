@@ -152,6 +152,15 @@ impl Engine {
         history.output =
             std::fs::canonicalize(&history.output).map_err(|_| DownloadError::Storage)?;
         for record in &mut history.records {
+            if record.task.phase == Phase::Completed && record.task.file_size.is_none() {
+                // 旧历史没有成品大小；只补真实普通文件，不拿接收量推算，也不跟随文件链接。
+                record.task.file_size = record
+                    .path
+                    .as_deref()
+                    .and_then(|path| std::fs::symlink_metadata(path).ok())
+                    .filter(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+                    .map(|metadata| metadata.len());
+            }
             if record.task.phase.active() {
                 record.task.phase = Phase::Interrupted;
                 record.task.error = Some("上次下载已中断，请重新解析来源后下载".into());
@@ -386,6 +395,7 @@ impl Engine {
                 error: None,
                 created_at: Utc::now().to_rfc3339(),
                 file_name: None,
+                file_size: None,
                 duration_seconds: view.duration_seconds,
             };
             state.history.records.insert(
@@ -656,6 +666,10 @@ impl Engine {
         {
             return Err(DownloadError::InvalidMedia);
         }
+        let file_size = tokio::fs::metadata(&merged)
+            .await
+            .map_err(|_| DownloadError::Storage)?
+            .len();
         let title = self
             .snapshot()
             .tasks
@@ -680,6 +694,7 @@ impl Engine {
         record.task.error = None;
         record.task.duration_seconds = Some(actual_duration);
         record.task.file_name = path.file_name().map(|v| v.to_string_lossy().into_owned());
+        record.task.file_size = Some(file_size);
         record.path = Some(path);
         save(&self.inner.history_path, &state.history)?;
         Ok(())
@@ -907,6 +922,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_completed_history_backfills_only_real_file_sizes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let data = temporary.path().join("data");
+        let output = temporary.path().join("downloads");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&output).unwrap();
+        let complete = output.join("saved.mp4");
+        std::fs::write(&complete, vec![0; 18_613]).unwrap();
+        let legacy = |id: char, path: &Path, phase: &str| {
+            serde_json::json!({
+                "task": {
+                    "id": id.to_string().repeat(32),
+                    "title": "legacy sample",
+                    "phase": phase,
+                    "bytesReceived": 19_456,
+                    "totalBytes": null,
+                    "progress": 1.0,
+                    "error": null,
+                    "createdAt": "2026-12-14T02:00:00Z",
+                    "fileName": "saved.mp4",
+                    "durationSeconds": 2.0
+                },
+                "path": path,
+                "staging": null
+            })
+        };
+        let mut records = vec![
+            legacy('a', &complete, "completed"),
+            legacy('b', &output.join("moved.mp4"), "completed"),
+            legacy('c', &output, "completed"),
+            legacy('d', &complete, "failed"),
+        ];
+        #[cfg(unix)]
+        {
+            let link = output.join("linked.mp4");
+            std::os::unix::fs::symlink(&complete, &link).unwrap();
+            records.push(legacy('e', &link, "completed"));
+        }
+        let mut known = legacy('f', &complete, "completed");
+        known["task"]["fileSize"] = serde_json::json!(12_000);
+        records.push(known);
+        std::fs::write(
+            data.join("history.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "output": output,
+                "records": records
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let engine = Engine::open(data.clone(), output).await.unwrap();
+        let snapshot = engine.snapshot();
+        let task = |id: char| {
+            snapshot
+                .tasks
+                .iter()
+                .find(|task| task.id == id.to_string().repeat(32))
+                .unwrap()
+        };
+        assert_eq!(task('a').file_size, Some(18_613));
+        assert_eq!(task('a').bytes_received, 19_456);
+        for id in ['b', 'c', 'd'] {
+            assert_eq!(task(id).file_size, None);
+        }
+        #[cfg(unix)]
+        assert_eq!(task('e').file_size, None);
+        // 已记录的完成大小代表当次成品，不因用户之后修改文件而重算。
+        assert_eq!(task('f').file_size, Some(12_000));
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(data.join("history.json")).unwrap()).unwrap();
+        assert_eq!(stored["version"], 1);
+        assert_eq!(stored["records"][0]["task"]["fileSize"], 18_613);
+        assert_eq!(stored["records"][0]["task"]["bytesReceived"], 19_456);
+        assert!(stored["records"][1]["task"]["fileSize"].is_null());
+        engine.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn crash_recovery_marks_interrupted_and_cleans_only_owned_staging() {
         let temporary = tempfile::tempdir().unwrap();
         let data = temporary.path().join("data");
@@ -934,6 +1029,7 @@ mod tests {
                         error: None,
                         created_at: Utc::now().to_rfc3339(),
                         file_name: None,
+                        file_size: None,
                         duration_seconds: None,
                     },
                     path: None,

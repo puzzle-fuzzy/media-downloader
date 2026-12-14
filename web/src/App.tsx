@@ -493,6 +493,17 @@ function TaskRow({
 	const percentage = progress(task.progress);
 	const active = !isHistory(task);
 	const when = new Date(task.createdAt);
+	const fileSize = task.fileSize;
+	const size =
+		task.phase === "completed"
+			? typeof fileSize === "number" &&
+				Number.isSafeInteger(fileSize) &&
+				fileSize >= 0
+				? bytes(fileSize)
+				: null
+			: task.bytesReceived > 0
+				? received(task)
+				: null;
 	return (
 		<li className="task-row">
 			<div className="task-icon" aria-hidden="true">
@@ -512,13 +523,7 @@ function TaskRow({
 				</p>
 				<div className="task-meta">
 					<span>{phaseLabel[task.phase]}</span>
-					{task.bytesReceived > 0 && (
-						<span>
-							{task.phase === "completed"
-								? bytes(task.bytesReceived)
-								: received(task)}
-						</span>
-					)}
+					{size !== null && <span>{size}</span>}
 					{!active && Number.isFinite(when.getTime()) && (
 						<time dateTime={task.createdAt}>
 							{when.toLocaleString("zh-CN", {
