@@ -1078,7 +1078,11 @@ fn crash_worker() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert_eq!(phase(&engine, &id), "downloading");
-            std::fs::write(marker, id).unwrap();
+            // 父进程看到标记就会结束子进程；先写完整内容再原子发布，避免读到空 ID。
+            let marker = PathBuf::from(marker);
+            let pending = marker.with_extension("pending");
+            std::fs::write(&pending, id).unwrap();
+            std::fs::rename(pending, marker).unwrap();
             std::future::pending::<()>().await;
         });
 }

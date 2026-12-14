@@ -172,6 +172,64 @@ async fn finished(engine: &Engine, id: &str) -> Task {
     }
 }
 
+async fn assert_saved_sample(engine: &Engine, task: &Task) {
+    let path = engine.completed_path(&task.id).unwrap();
+    let metadata = std::fs::metadata(&path).unwrap();
+    assert!(metadata.is_file());
+    assert!(metadata.len() > 0);
+    assert_eq!(task.file_size, Some(metadata.len()));
+
+    let program =
+        std::env::var_os("MEDIA_DOWNLOADER_FFPROBE_PATH").unwrap_or_else(|| "ffprobe".into());
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "mov",
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name,width,height,sample_rate,channels",
+            "-of",
+            "json",
+        ])
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+        .await
+        .expect("合成成品轨道检查超时")
+        .unwrap();
+    assert!(output.status.success(), "合成成品轨道检查失败");
+    let probe: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let streams = probe["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 2, "合成成品应各有一条视频和音轨");
+    assert!(streams.iter().any(|stream| {
+        stream["codec_type"] == "video" && stream["width"] == 160 && stream["height"] == 90
+    }));
+    assert!(streams.iter().any(|stream| {
+        stream["codec_type"] == "audio"
+            && stream["codec_name"] == "aac"
+            && stream["sample_rate"] == "22050"
+            && stream["channels"] == 1
+    }));
+    let duration = probe["format"]["duration"]
+        .as_str()
+        .unwrap()
+        .parse::<f64>()
+        .unwrap();
+    assert!(duration.is_finite() && (duration - 2.0).abs() < 0.25);
+    assert!(
+        task.duration_seconds
+            .is_some_and(|recorded| (recorded - duration).abs() < 0.001)
+    );
+}
+
 #[tokio::test]
 async fn platform_links_download_merge_and_keep_sources_out_of_history() {
     let temp = TempDir::new().unwrap();
@@ -198,8 +256,8 @@ async fn platform_links_download_merge_and_keep_sources_out_of_history() {
         assert_eq!(task.phase, Phase::Completed, "{:?}", task.error);
         assert!(task.bytes_received > 0);
         assert!(task.duration_seconds.is_some_and(|v| (v - 2.0).abs() < 0.5));
+        assert_saved_sample(&engine, &task).await;
         let path = engine.completed_path(&id).unwrap();
-        assert!(path.is_file());
         engine
             .inner
             .tools
@@ -324,8 +382,15 @@ async fn media_fallback_restarts_cleanly_after_a_partial_transfer() {
     let task = finished(&engine, &id).await;
     assert_eq!(task.phase, Phase::Completed, "{:?}", task.error);
     assert_eq!(task.bytes_received, expected_bytes);
+    assert_saved_sample(&engine, &task).await;
     let requests = fixture.requests.lock().unwrap().clone();
     assert!(requests.iter().any(|r| r.starts_with("GET /partial.mp4 ")));
     assert!(requests.iter().any(|r| r.starts_with("GET /sample.mp4 ")));
     engine.shutdown().await;
+    let output = temp.path().join("output");
+    let files = std::fs::read_dir(&output)
+        .unwrap()
+        .map(|entry| std::fs::canonicalize(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(files, vec![engine.completed_path(&id).unwrap()]);
 }
